@@ -391,6 +391,24 @@
   .late-only .nav, .late-only #btnSettings, .late-only #btnShare, .late-only #btnRefresh, .late-only .search, .late-only .mode-note{ display:none !important; }
   .late-only .view{ display:none !important; }
   .late-only #view-late{ display:block !important; }
+  .late-share-mode .nav, .late-share-mode #btnSettings, .late-share-mode #btnShare, .late-share-mode #btnRefresh, .late-share-mode .search, .late-share-mode .mode-note{ display:none !important; }
+  .late-share-mode .view{ display:none !important; }
+  .late-share-mode #view-late{ display:block !important; }
+  /* late-notes calendar: big, beside the list */
+  .late-layout{ display:grid; grid-template-columns: minmax(0,1.15fr) minmax(0,1fr); gap:16px; align-items:start; }
+  @media (max-width: 900px){ .late-layout{ grid-template-columns: 1fr; } }
+  .late-cal{ border:1px solid var(--border); border-radius:14px; padding:14px; background:var(--surface); }
+  .late-cal-head{ display:flex; align-items:center; justify-content:space-between; margin-bottom:10px; }
+  .late-cal-grid{ display:grid; grid-template-columns: repeat(7, 1fr); gap:6px; }
+  .late-cal-dow{ font-size:11px; color:var(--text-muted); text-align:center; padding:4px 0; }
+  .late-cal-day{ min-height:64px; border:1px solid var(--border); border-radius:10px; padding:6px; text-align:left; background:transparent; color:var(--text); cursor:pointer; font-family:inherit; }
+  .late-cal-day.empty{ border-color:transparent; cursor:default; }
+  .late-cal-day .d{ display:block; font-weight:700; font-size:13px; }
+  .late-cal-day .late-cal-meta{ display:block; font-size:11px; color:var(--text-muted); margin-top:2px; line-height:1.3; }
+  .late-cal-day.has-late{ border-color:#F5B942; background:rgba(245,185,66,.13); }
+  .late-cal-day.has-late .late-cal-meta{ color:var(--text); }
+  .late-cal-day.today{ outline:2px solid #43D9C8; outline-offset:-2px; }
+  .late-cal-day.sel{ outline:2px solid #F5B942; outline-offset:-2px; }
   .share-row{ background: var(--surface-2); border:1px solid var(--border); border-radius:16px; padding:12px 14px; margin-bottom:10px; }
   .share-top{ display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:8px; }
   .share-link{ display:flex; gap:8px; }
@@ -633,7 +651,7 @@
       <div><h2>Late notes</h2><span class="sub">Why someone was late — the machine keeps the time, this keeps the reason</span></div>
       <div class="head-actions"><input type="month" id="lateMonthInput" class="month-input" aria-label="Select month"></div>
     </div>
-    <div id="lateBody"></div>
+    <div class="late-layout"><div id="lateCal"></div><div id="lateBody"></div></div>
   </div>
 
   <p class="mode-note" id="modeNote"></p>
@@ -727,9 +745,13 @@
   /* Members open Late notes directly, without the department password:
      share the link with #late — the page shows only Late notes. */
   var LATE_ONLY = location.hash === '#late' || new URLSearchParams(location.search).get('view') === 'late';
+  /* A member's shared late page (like the shared pipeline): ?late-share=TOKEN.
+     Shows only that member's late notes, view-only or editable per the link. */
+  var LATE_SHARE_TOKEN = new URLSearchParams(location.search).get('late-share') || '';
+  var LATE_SHARE_MODE = !!LATE_SHARE_TOKEN, LATE_SHARE_PERM = 'view', LATE_SHARE_MEMBER = null;
   function canEdit(){ return !SHARE_MODE || SHARE_PERM==='edit'; }
   var STATE = { engagements: [], projects: [], revenueLog: [], prospects: [], shares: [], todos: [], playbooks: [], lateNotes: [], lateMembers: [], todoClient: null, todoMode: 'boards', todoFilter: 'all',
-    search:'', projFilterDept:'all', projFilterStatus:'all', pipeFilter:'all', revMonth: curMonth(), lateMonth: curMonth(), lateFilter: 'all', view:'overview' };
+    search:'', projFilterDept:'all', projFilterStatus:'all', pipeFilter:'all', revMonth: curMonth(), lateMonth: curMonth(), lateFilter: 'all', lateDay: null, view:'overview' };
   var MODE = 'local';
   var SHEETS_URL = null;
   var pollTimer = null;
@@ -866,7 +888,11 @@
     return true;
   }
   async function refreshData(){
-    if(SHARE_MODE){
+    if(LATE_SHARE_MODE){
+      var ok = await fetchLateShareData();
+      if(!ok){ showLateShareError('This link is invalid or has been revoked.'); return; }
+      renderLate();
+    } else if(SHARE_MODE){
       var ok = await fetchShareData();
       if(!ok){ showShareError('This link is invalid or has been revoked.'); return; }
       applySharePerm(); renderPipeline();
@@ -907,6 +933,36 @@
     if(!badgeTimer) badgeTimer = setInterval(updateTodoBadge, 60000);
   }
 
+  /* ---- shared late page: loads ONLY the shares list (to check the token), late notes and members ---- */
+  async function fetchLateShareData(){
+    var r = await Promise.all([ sheetsGet('shares'), sheetsGet('lateNotes'), sheetsGet('lateMembers') ]);
+    var rec = r[0].filter(function(x){ return x.kind==='late' && String(x.token)===LATE_SHARE_TOKEN && x.active!=='no'; })[0];
+    if(!rec) return false;
+    LATE_SHARE_PERM = rec.permission==='edit' ? 'edit' : 'view';
+    STATE.lateNotes = r[1] || [];
+    STATE.lateMembers = r[2] || [];
+    LATE_SHARE_MEMBER = STATE.lateMembers.filter(function(m){ return m.id===rec.memberId; })[0] || null;
+    return !!LATE_SHARE_MEMBER;
+  }
+  function showLateShareError(msg){
+    lockEl().style.display = 'flex'; document.body.style.overflow = 'hidden';
+    document.getElementById('lockFormWrap').style.display = 'none';
+    var c = document.getElementById('lockChecking'); c.style.display = 'block';
+    c.innerHTML = '<h3>Shared late notes</h3><p class="mhint" style="margin-bottom:0">'+escapeHtml(msg)+'</p>';
+  }
+  async function initLateShare(){
+    document.body.classList.add('late-share-mode');
+    document.title = 'Shared late notes — Signal Room';
+    var url = (DEFAULT_SHEETS_URL||'').trim();
+    if(!url){ showLateShareError('This link is not set up correctly.'); return; }
+    SHEETS_URL = url; MODE = 'sheets';
+    try{
+      var ok = await fetchLateShareData();
+      if(!ok){ showLateShareError('This link is invalid or has been revoked.'); return; }
+    }catch(e){ showLateShareError('Could not load these shared late notes. Check your connection and try again.'); return; }
+    setView('late'); hideLock(); renderLate(); startPolling();
+  }
+
   /* ---- password lock ---- */
   var AUTH_PASSWORD = null, AUTH_LOADED = false, authRecordId = null, cachedAuth = null;
   async function sha256(s){
@@ -942,7 +998,7 @@
     setTimeout(function(){ var i=document.getElementById('lockPass'); if(i) i.focus(); }, 50);
   }
   function applyLockDecision(){
-    if(LATE_ONLY){ hideLock(); return; }
+    if(LATE_ONLY || LATE_SHARE_MODE){ hideLock(); return; }
     if(MODE!=='sheets' || !AUTH_PASSWORD || isUnlocked()) hideLock(); else showLockForm();
   }
 
@@ -1314,8 +1370,11 @@
     var mi = document.getElementById('lateMonthInput'); if(mi) mi.value = STATE.lateMonth;
     lateEnsureSeed();
     var admin = lateIsAdmin(), me = lateSessionMember();
+    /* ---- shared late page (link with ?late-share=TOKEN): one member only ---- */
+    if(LATE_SHARE_MODE){ if(LATE_SHARE_MEMBER) renderLateShared(); return; }
     /* ---- not signed in: pick who you are ---- */
     if(!admin && !me){
+      renderLateCalendar(null);
       if(!STATE.lateMembers.length){
         body.innerHTML = '<div class="panel"><h3>No members yet</h3><p class="mhint">The admin adds the first member, then each person sets their own 4-digit PIN.</p>'+
           '<button class="btn btn-primary" data-late-admin>Admin — add the first member</button></div>';
@@ -1332,6 +1391,8 @@
     if(admin){
       var notes = lateMonthNotes();
       var shown = STATE.lateFilter==='all' ? notes : notes.filter(function(n){ return n.memberId===STATE.lateFilter; });
+      renderLateCalendar(shown);
+      if(STATE.lateDay) shown = shown.filter(function(n){ return String(n.date||'').slice(0,10)===STATE.lateDay; });
       var chips = [{key:'all',label:'All members'}].concat(STATE.lateMembers.map(function(m){ return {key:m.id,label:m.name}; }));
       var summary = STATE.lateMembers.map(function(m){
         var mn = notes.filter(function(n){ return n.memberId===m.id; });
@@ -1365,19 +1426,80 @@
     }
     /* ---- member: only my notes ---- */
     var mine = lateMonthNotes().filter(function(n){ return n.memberId===me.id; });
+    renderLateCalendar(mine);
+    var mineShown = STATE.lateDay ? mine.filter(function(n){ return String(n.date||'').slice(0,10)===STATE.lateDay; }) : mine;
     body.innerHTML =
       '<div class="kpis four" style="margin-bottom:14px"><div class="kpi"><div class="label">Your late days · '+STATE.lateMonth+'</div><div class="value">'+mine.length+'</div></div>'+
       '<div class="kpi"><div class="label">Total minutes late</div><div class="value">'+sumBy(mine, function(n){ return n.minutes; })+'</div></div></div>'+
       '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px"><button class="btn btn-primary" data-late-add>＋ Add late note</button>'+
+      '<button class="btn" data-late-share>Share my late page</button>'+
       '<button class="btn" data-late-switch>Switch member</button><span class="mhint" style="align-self:center">Signed in as '+escapeHtml(me.name)+' — only you can see these notes.</span></div>'+
-      (mine.length ? '<div class="att-list">'+mine.map(function(n){ return lateRowHtml(n, true); }).join('')+'</div>'
+      (mineShown.length ? '<div class="att-list">'+mineShown.map(function(n){ return lateRowHtml(n, true); }).join('')+'</div>'
         : '<div class="table-empty">No late notes for '+STATE.lateMonth+' — good month so far.</div>');
   }
-  function openLateModal(existing, presetMemberId){
+  /* ---- late-notes calendar (big, beside the list) ---- */
+  function lateVisibleNotes(){
+    var notes = lateMonthNotes();
+    if(LATE_SHARE_MODE && LATE_SHARE_MEMBER) return notes.filter(function(n){ return n.memberId===LATE_SHARE_MEMBER.id; });
+    if(lateIsAdmin()) return STATE.lateFilter==='all' ? notes : notes.filter(function(n){ return n.memberId===STATE.lateFilter; });
+    var me = lateSessionMember();
+    return me ? notes.filter(function(n){ return n.memberId===me.id; }) : [];
+  }
+  function shiftLateMonth(d){
+    var ym = STATE.lateMonth || curMonth();
+    var dt = new Date(Number(ym.slice(0,4)), Number(ym.slice(5,7))-1+d, 1);
+    STATE.lateMonth = dt.getFullYear()+'-'+pad(dt.getMonth()+1); STATE.lateDay = null; renderLate();
+  }
+  function renderLateCalendar(notes){
+    var cal = document.getElementById('lateCal'); if(!cal) return;
+    if(!notes){ cal.innerHTML=''; cal.style.display='none'; return; }
+    cal.style.display='';
+    var ym = STATE.lateMonth || curMonth();
+    var y = Number(ym.slice(0,4)), mo = Number(ym.slice(5,7))-1;
+    var first = new Date(y, mo, 1), startDow = first.getDay();
+    var dim = new Date(y, mo+1, 0).getDate();
+    var monthName = first.toLocaleDateString('en-US', { month:'long', year:'numeric' });
+    var today = todayStr();
+    var byDay = {};
+    notes.forEach(function(n){ var d = String(n.date||'').slice(0,10); if(!d) return; (byDay[d] = byDay[d] || []).push(n); });
+    var cells = '';
+    ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].forEach(function(d){ cells += '<div class="late-cal-dow">'+d+'</div>'; });
+    for(var i=0;i<startDow;i++) cells += '<div class="late-cal-day empty"></div>';
+    for(var d=1; d<=dim; d++){
+      var ds = ym + '-' + pad(d);
+      var dn = byDay[ds] || [];
+      var mins = sumBy(dn, function(n){ return n.minutes; });
+      cells += '<button class="late-cal-day'+(dn.length?' has-late':'')+(ds===today?' today':'')+(STATE.lateDay===ds?' sel':'')+'" data-late-day="'+ds+'">'+
+        '<span class="d">'+d+'</span>'+
+        (dn.length ? '<span class="late-cal-meta">'+dn.length+' late'+(mins?' · '+mins+' min':'')+'</span>' : '')+
+        '</button>';
+    }
+    cal.innerHTML = '<div class="late-cal"><div class="late-cal-head"><button class="btn btn-sm" data-late-prevmonth>‹</button><b>'+monthName+'</b><button class="btn btn-sm" data-late-nextmonth>›</button></div><div class="late-cal-grid">'+cells+'</div>'+
+      (STATE.lateDay ? '<div style="margin-top:10px"><button class="btn btn-sm" data-late-clearday>Showing '+STATE.lateDay+' ✕</button></div>' : '')+'</div>';
+  }
+  function renderLateShared(){
+    var m = LATE_SHARE_MEMBER;
+    var notes = lateMonthNotes().filter(function(n){ return n.memberId===m.id; });
+    var canEdit = LATE_SHARE_PERM==='edit';
+    renderLateCalendar(notes);
+    var shown = STATE.lateDay ? notes.filter(function(n){ return String(n.date||'').slice(0,10)===STATE.lateDay; }) : notes;
+    var body = document.getElementById('lateBody');
+    body.innerHTML =
+      '<div class="panel"><h3>'+escapeHtml(m.name)+'’s late notes</h3><p class="mhint">Shared late page · '+(canEdit?'you can add and edit notes':'view only')+' · '+STATE.lateMonth+'</p></div>'+
+      '<div class="kpis four" style="margin:14px 0"><div class="kpi"><div class="label">Late days · '+STATE.lateMonth+'</div><div class="value">'+notes.length+'</div></div>'+
+      '<div class="kpi"><div class="label">Total minutes late</div><div class="value">'+sumBy(notes, function(n){ return n.minutes; })+'</div></div></div>'+
+      (canEdit ? '<div style="margin-bottom:14px"><button class="btn btn-primary" data-late-add>＋ Add late note</button></div>' : '')+
+      (shown.length ? '<div class="att-list">'+shown.map(function(n){ return lateRowHtml(n, canEdit); }).join('')+'</div>'
+        : '<div class="table-empty">No late notes for '+STATE.lateMonth+'.</div>');
+  }
+  function openLateModal(existing, presetMemberId, presetDate){
     var admin = lateIsAdmin(), me = lateSessionMember();
+    var shared = LATE_SHARE_MODE ? LATE_SHARE_MEMBER : null;
+    if(shared && LATE_SHARE_PERM!=='edit'){ toast('This shared page is view only'); return; }
     if(!existing && !STATE.lateMembers.length){ toast('Add a member first, then add the note'); openLateMemberModal(null); return; }
-    var n = existing || { date: todayStr(), minutes: '', reason: '', memberId: presetMemberId || (me ? me.id : (STATE.lateMembers[0] && STATE.lateMembers[0].id)) };
-    if(existing && !admin && (!me || existing.memberId!==me.id)){ toast('This note is not yours'); return; }
+    var n = existing || { date: presetDate || todayStr(), minutes: '', reason: '', memberId: presetMemberId || (shared ? shared.id : (me ? me.id : (STATE.lateMembers[0] && STATE.lateMembers[0].id))) };
+    if(existing && !admin && !shared && (!me || existing.memberId!==me.id)){ toast('This note is not yours'); return; }
+    if(existing && shared && existing.memberId!==shared.id){ toast('This note is not on this shared page'); return; }
     var isEdit = !!existing;
     var memberSel = admin ? '<div class="field"><label>Member</label><select id="ln_member">'+STATE.lateMembers.map(function(m){ return '<option value="'+m.id+'"'+(m.id===n.memberId?' selected':'')+'>'+escapeHtml(m.name)+'</option>'; }).join('')+'</select></div>' : '';
     openModal(
@@ -1467,6 +1589,45 @@
       if(!name) return;
       if(isEdit){ closeModal(); await updateDoc('lateMembers', m.id, { name: name }); toast('Member renamed'); }
       else{ if(await addDoc('lateMembers', { name: name, pinHash:'', createdAt: Date.now() })){ toast('Member added'); closeModal(); } }
+    };
+  }
+  /* ---- share my late page (like sharing the pipeline): one member, one link ---- */
+  function lateShareUrl(token){ return location.href.split('#')[0].split('?')[0] + '?late-share=' + encodeURIComponent(token); }
+  function paintLateShares(member){
+    var el = document.getElementById('lsh_list'); if(!el) return;
+    var list = STATE.shares.filter(function(s){ return s.kind==='late' && s.memberId===member.id; }).sort(function(a,b){ return (Number(b.createdAt)||0)-(Number(a.createdAt)||0); });
+    if(!list.length){ el.innerHTML = '<div class="empty-hint">No links yet.</div>'; return; }
+    el.innerHTML = list.map(function(s){
+      var edit = s.permission==='edit';
+      return '<div class="share-row"><div class="share-top"><div class="card-name">'+escapeHtml(s.label||'Untitled link')+'</div>'+
+        '<div style="display:flex;gap:6px;align-items:center"><select class="month-input" data-late-share-perm="'+s.id+'" aria-label="Permission">'+
+        '<option value="view"'+(edit?'':' selected')+'>View only</option><option value="edit"'+(edit?' selected':'')+'>Can edit</option></select>'+
+        '<button class="btn btn-sm btn-danger" data-late-share-revoke="'+s.id+'">Revoke</button></div></div>'+
+        '<div class="share-link"><input readonly value="'+escapeHtml(lateShareUrl(s.token))+'" aria-label="Share link"><button class="btn btn-sm" data-late-share-copy="'+s.id+'">Copy</button></div></div>';
+    }).join('');
+  }
+  function openLateShareModal(member){
+    if(MODE!=='sheets'){
+      openModal('<h3>Share my late page</h3><p class="mhint">Links work through your Google Sheet, so connect it first (gear icon) and then come back here.</p>'+
+        '<div class="modal-actions"><span></span><button class="btn btn-primary" id="lshClose">Close</button></div>');
+      document.getElementById('lshClose').onclick = closeModal; return;
+    }
+    var fileWarn = location.protocol==='file:' ? '<div class="warn-box">This page is open from a file on your computer, so the links will only work on this device. Upload index.html to a web host first, then generate links from the hosted page.</div>' : '';
+    openModal('<h3>Share my late page</h3><p class="mhint">Anyone with a link sees only '+escapeHtml(member.name)+'’s late notes — nothing else from this dashboard. No PIN needed for the link.</p>'+fileWarn+
+      '<div class="row2"><div class="field"><label>Permission</label><select id="lsh_perm"><option value="view">View only</option><option value="edit">Can edit</option></select></div>'+
+      '<div class="field"><label>Label (optional)</label><input id="lsh_label" placeholder="e.g. For HR"></div></div>'+
+      '<button class="btn btn-primary" id="lsh_gen">Generate link</button>'+
+      '<div class="group-title">Active links</div><div id="lsh_list"></div>'+
+      '<p class="mhint" style="margin:12px 0 0">“Can edit” lets people add, edit and delete notes on this page. Revoke a link to stop access immediately.</p>'+
+      '<div class="modal-actions"><span></span><button class="btn" id="lshClose">Close</button></div>', true);
+    paintLateShares(member);
+    document.getElementById('lshClose').onclick = closeModal;
+    document.getElementById('lsh_gen').onclick = async function(){
+      var btn = this; btn.disabled = true;
+      var ok = await addDoc('shares', { token: genToken(), permission: document.getElementById('lsh_perm').value,
+        label: document.getElementById('lsh_label').value.trim(), active:'yes', kind:'late', memberId: member.id, createdAt: Date.now() });
+      btn.disabled = false;
+      if(ok){ document.getElementById('lsh_label').value = ''; paintLateShares(member); toast('Link created — copy it below'); }
     };
   }
 
@@ -2931,6 +3092,7 @@
 
   function render(){
     if(SHARE_MODE){ renderPipeline(); return; }
+    if(LATE_SHARE_MODE){ renderLate(); return; }
     if(LATE_ONLY){ renderLate(); return; }
     renderKPIs(); renderFollowups(); renderDeptRevenue(); renderStatusDonut(); renderRevTrend();
     renderBoard(); renderPipeline(); renderTodo(); renderProjFilters(); renderProjects(); renderRevenueView(); renderLate();
@@ -2938,7 +3100,7 @@
 
   /* ============================= VIEWS ============================= */
   function setView(v){
-    if(LATE_ONLY && v!=='late') v = 'late';
+    if((LATE_ONLY || LATE_SHARE_MODE) && v!=='late') v = 'late';
     STATE.view = v;
     Array.prototype.forEach.call(document.querySelectorAll('.view'), function(el){ el.classList.toggle('active', el.id==='view-'+v); });
     Array.prototype.forEach.call(document.querySelectorAll('.nav-btn'), function(b){ b.classList.toggle('active', b.getAttribute('data-view')===v); });
@@ -3425,9 +3587,11 @@
   document.body.addEventListener('change', function(e){
     var sp = e.target.closest && e.target.closest('[data-share-perm]');
     if(sp){ updateDoc('shares', sp.getAttribute('data-share-perm'), { permission: sp.value }); toast('Permission updated'); }
+    var lsp = e.target.closest && e.target.closest('[data-late-share-perm]');
+    if(lsp){ updateDoc('shares', lsp.getAttribute('data-late-share-perm'), { permission: lsp.value }); toast('Permission updated'); }
   });
   document.getElementById('revMonthInput').onchange = function(){ STATE.revMonth = this.value || 'all'; renderRevenueView(); };
-  document.getElementById('lateMonthInput').onchange = function(){ STATE.lateMonth = this.value || curMonth(); renderLate(); };
+  document.getElementById('lateMonthInput').onchange = function(){ STATE.lateMonth = this.value || curMonth(); STATE.lateDay = null; renderLate(); };
   document.getElementById('btnRevThis').onclick = function(){ STATE.revMonth = curMonth(); renderRevenueView(); };
   document.getElementById('btnRevAll').onclick = function(){ STATE.revMonth = 'all'; renderRevenueView(); };
   document.getElementById('btnRefresh').onclick = async function(){
@@ -3532,6 +3696,42 @@
     if(lateResetPin){
       var rp = lateMemberById(lateResetPin.getAttribute('data-late-resetpin'));
       if(rp && confirm('Reset the PIN for '+rp.name+'? They will set a new one next time they open Late notes.')) updateDoc('lateMembers', rp.id, { pinHash:'' }).then(function(ok){ if(ok) toast('PIN reset'); });
+      return;
+    }
+    /* ---- late share ---- */
+    if(t.closest('[data-late-share]')){ var sm = lateSessionMember(); if(sm) openLateShareModal(sm); return; }
+    var lshCopy = t.closest('[data-late-share-copy]');
+    if(lshCopy){
+      var lrow = lshCopy.closest('.share-row'); var linp = lrow && lrow.querySelector('input');
+      if(linp){
+        linp.select();
+        var done = function(){ toast('Link copied'); };
+        try{ navigator.clipboard.writeText(linp.value).then(done, function(){ document.execCommand('copy'); done(); }); }
+        catch(x){ document.execCommand('copy'); done(); }
+      }
+      return;
+    }
+    var lshRev = t.closest('[data-late-share-revoke]');
+    if(lshRev){
+      if(confirm('Revoke this link? Anyone using it will lose access right away.')){
+        var sm2 = lateSessionMember();
+        deleteDoc('shares', lshRev.getAttribute('data-late-share-revoke')).then(function(ok){ if(ok){ if(sm2) paintLateShares(sm2); toast('Link revoked'); } });
+      }
+      return;
+    }
+    /* ---- late calendar ---- */
+    if(t.closest('[data-late-prevmonth]')){ shiftLateMonth(-1); return; }
+    if(t.closest('[data-late-nextmonth]')){ shiftLateMonth(1); return; }
+    if(t.closest('[data-late-clearday]')){ STATE.lateDay = null; renderLate(); return; }
+    var lateDayEl = t.closest('[data-late-day]');
+    if(lateDayEl){
+      var ds = lateDayEl.getAttribute('data-late-day');
+      var dayNotes = lateVisibleNotes().filter(function(n){ return String(n.date||'').slice(0,10)===ds; });
+      if(dayNotes.length){ STATE.lateDay = STATE.lateDay===ds ? null : ds; renderLate(); }
+      else{
+        var canAdd = lateIsAdmin() || lateSessionMember() || (LATE_SHARE_MODE && LATE_SHARE_PERM==='edit');
+        if(canAdd) openLateModal(null, null, ds);
+      }
       return;
     }
     var pbOpenBtn = t.closest('[data-pb-open]');
@@ -3684,7 +3884,9 @@
   applyThemeIcon();
 
   /* ============================= INIT ============================= */
-  if(LATE_ONLY){
+  if(LATE_SHARE_MODE){
+    initLateShare();
+  } else if(LATE_ONLY){
     initLateOnly();
   } else if(SHARE_MODE){
     initShare();
