@@ -335,6 +335,16 @@
   .hub-info{ display:grid; grid-template-columns: 1fr 1fr; gap:8px; margin-bottom:14px; }
   .hub-info div{ background: var(--surface-2); border:1px solid var(--border); border-radius:14px; padding:9px 12px; font-size:12.5px; }
   .hub-info span{ display:block; font-size:10.5px; font-weight:700; color: var(--text-dim); margin-bottom:2px; }
+  /* ---------- Client attachments (agreement / proposal / work order) ---------- */
+  .att-list{ display:grid; gap:8px; margin-top:6px; }
+  .att-row{ display:flex; align-items:center; gap:12px; width:100%; text-align:left; color:var(--text); background: var(--surface-2); border:1px solid var(--glass-border); border-radius:14px; padding:10px 12px; }
+  .att-ico{ width:38px; height:38px; border-radius:12px; display:grid; place-items:center; font-size:18px; background: var(--surface-3); flex:none; }
+  .att-txt{ flex:1; min-width:0; display:flex; flex-direction:column; gap:1px; }
+  .att-txt b{ font-size:13.5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .att-txt small{ font-size:11.5px; color: var(--text-muted); }
+  .att-actions{ display:flex; gap:6px; flex:none; }
+  .att-add{ display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-top:10px; }
+  .att-add select{ background: var(--surface-2); color: var(--text); border:1px solid var(--border); border-radius:10px; padding:8px 10px; font-size:13px; }
   .pb-head{ display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:14px; }
   .modal > .pb-head{ z-index:5; }
   .pb-actions{ display:flex; gap:8px; flex-wrap:wrap; align-items:center; position:relative; }
@@ -543,7 +553,7 @@
     <div class="analytics-grid">
       <div class="panel"><h3>Follow-ups due</h3><div id="followups"></div></div>
       <div class="panel"><h3>Engagement status</h3><div id="statusDonut"></div></div>
-      <div class="panel"><h3>Monthly revenue by department</h3><div id="deptRevenue"></div></div>
+      <div class="panel"><h3>Revenue by department</h3><div id="deptRevenue"></div></div>
       <div class="panel"><h3>Revenue trend</h3><div id="revTrend"></div></div>
     </div>
   </div>
@@ -684,6 +694,10 @@
 
   function deptOf(key){ return DEPTS.filter(function(d){return d.key===key;})[0] || DEPTS[0]; }
   function fmtMoney(n){ n = Number(n)||0; return '৳' + n.toLocaleString('en-US',{maximumFractionDigits:0}); }
+  /* Website Dev has no monthly payment — it is a one-time payment. */
+  function isOneTimeDept(key){ return key==='web'; }
+  function revLabel(key){ return isOneTimeDept(key) ? 'One-time payment' : 'Monthly revenue'; }
+  function revText(e){ return e.revenue ? fmtMoney(e.revenue) + (isOneTimeDept(e.department) ? ' one-time' : '/mo') : 'No revenue logged'; }
   function uid(){ return 'id_' + Date.now().toString(36) + Math.random().toString(36).slice(2,8); }
   function escapeHtml(s){ return String(s==null?'':s).replace(/[&<>"']/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
   function pad(n){ return String(n).padStart(2,'0'); }
@@ -703,6 +717,7 @@
   var MODE = 'local';
   var SHEETS_URL = null;
   var pollTimer = null;
+  var badgeTimer = null;
 
   var SEED_ENGAGEMENTS = [
     { clientName:'Strata', department:'social', status:'active' },
@@ -811,6 +826,8 @@
       if(document.hidden) return;
       try{ await refreshData(); }catch(e){}
     }, 30000);
+    /* Keep the To-do badge live even without a data change — due counts change as the day rolls over. */
+    if(!badgeTimer) badgeTimer = setInterval(updateTodoBadge, 60000);
   }
   function stopPolling(){ if(pollTimer){ clearInterval(pollTimer); pollTimer=null; } }
   document.addEventListener('visibilitychange', async function(){
@@ -1106,7 +1123,7 @@
     var max = Math.max.apply(null, data.map(function(d){return d.value;}).concat([1]));
     document.getElementById('deptRevenue').innerHTML = data.map(function(d){
       var pct = Math.round((d.value/max)*100);
-      return '<div class="bar-row"><div class="bl">'+d.label+'</div><div class="bar-track"><div class="bar-fill" style="width:'+pct+'%;background:'+d.color+'"></div></div><div class="bv">'+fmtMoney(d.value)+'</div></div>';
+      return '<div class="bar-row"><div class="bl">'+d.label+'</div><div class="bar-track"><div class="bar-fill" style="width:'+pct+'%;background:'+d.color+'"></div></div><div class="bv">'+fmtMoney(d.value)+(d.key==='web'?' one-time':'/mo')+'</div></div>';
     }).join('');
   }
 
@@ -1132,7 +1149,7 @@
   function renderRevTrend(){
     var el = document.getElementById('revTrend');
     var agg = monthlyAgg();
-    if(agg.length===0){ el.innerHTML = '<div class="trend-empty">Log monthly revenue to see the trend.</div>'; return; }
+    if(agg.length===0){ el.innerHTML = '<div class="trend-empty">Log revenue to see the trend.</div>'; return; }
     var max = Math.max.apply(null, agg.map(function(a){return a.recurring+a.addon;}).concat([1]));
     var rows = agg.map(function(a){
       return '<div class="bar-row"><div class="bl">'+escapeHtml(a.month)+'</div><div class="bar-track" style="display:flex">'+
@@ -1150,7 +1167,7 @@
     var html = DEPTS.map(function(d){
       var items = activeEngagements().filter(function(e){ return e.department===d.key && matchesSearch(e.clientName); });
       var cardsHtml = items.map(function(e){
-        var revTxt = e.revenue ? fmtMoney(e.revenue)+'/mo' : 'No revenue logged';
+        var revTxt = revText(e);
         return '<div class="card" data-open-engagement="'+e.id+'"><div><div class="card-name">'+escapeHtml(e.clientName)+'</div><div class="card-rev">'+revTxt+'</div></div>'+
           '<span class="status-pill" style="color:#5FD68A;background:#5FD68A22">Active</span></div>';
       }).join('') || '<div class="empty-hint">No active clients here.</div>';
@@ -1181,7 +1198,7 @@
     var rate = closed ? Math.round(won/closed*100)+'%' : '—';
     var cards = [
       { label:'Open leads', value: open.length, glow:'var(--accent-web)' },
-      { label:'Open pipeline value / mo', value: fmtMoney(sumBy(open, function(p){return p.value;})), glow:'var(--accent-email)' },
+      { label:'Open pipeline value', value: fmtMoney(sumBy(open, function(p){return p.value;})), glow:'var(--accent-email)' },
       { label:'Follow-ups due', value: dueProspects().length, glow:'var(--status-lost)' },
       { label:'Win rate', value: rate, glow:'var(--status-active)' }
     ];
@@ -1200,7 +1217,7 @@
       var val = sumBy(items, function(p){return p.value;});
       return '<div class="pcol" data-stage="'+s.key+'">'+
         '<div class="col-head"><span class="tag"><span class="dot" style="background:'+s.color+';color:'+s.color+'"></span>'+s.label+'</span><span class="col-count">'+items.length+'</span></div>'+
-        '<div class="pcol-sum">'+(val ? fmtMoney(val)+'/mo' : '&nbsp;')+'</div>'+
+        '<div class="pcol-sum">'+(val ? fmtMoney(val) : '&nbsp;')+'</div>'+
         '<div class="cards">'+(items.map(prospectCard).join('') || '<div class="empty-hint">Drop a lead here.</div>')+'</div></div>';
     }).join('');
   }
@@ -1222,7 +1239,7 @@
     return '<div class="pcard"'+(canEdit()?' draggable="true"':'')+' data-open-prospect="'+p.id+'">'+
       '<div class="pcard-top"><div><div class="card-name">'+escapeHtml(p.name)+'</div>'+(p.company?'<div class="card-rev">'+escapeHtml(p.company)+'</div>':'')+'</div>'+adv+'</div>'+
       (p.scope?'<div class="scope">'+escapeHtml(p.scope)+'</div>':'')+
-      '<div class="meta"><span class="dept-tag" style="color:'+d.hex+'">'+d.label+'</span>'+(p.value?'<span class="card-rev">'+fmtMoney(p.value)+'/mo</span>':'')+'</div>'+
+      '<div class="meta"><span class="dept-tag" style="color:'+d.hex+'">'+d.label+'</span>'+(p.value?'<span class="card-rev">'+fmtMoney(p.value)+(p.department==='web'?' one-time':'/mo')+'</span>':'')+'</div>'+
       fuHtml+(links?'<div class="links">'+links+'</div>':'')+'</div>';
   }
 
@@ -1322,6 +1339,14 @@
   }
   function openTodo(t){ return t.status!=='done'; }
   function todoOverdue(t){ var d = normDate(t.dueDate); return openTodo(t) && d && d < todayStr(); }
+  /* Tasks actually due right now: overdue + due today. Recomputed from live data on every render. */
+  function todoDueCount(){ var today = todayStr(); return activeTodos().filter(function(t){ var d = normDate(t.dueDate); return openTodo(t) && d && d <= today; }).length; }
+  function updateTodoBadge(){
+    var b = document.getElementById('todoBadge'); if(!b) return;
+    var n = todoDueCount();
+    b.textContent = n; b.style.display = n ? 'inline-block' : 'none';
+    b.title = n ? n + ' task' + (n===1?'':'s') + ' due (overdue + due today)' : '';
+  }
   function activeTodos(){
     var ids = {}; activeEngagements().forEach(function(e){ ids[e.id] = 1; });
     return STATE.todos.filter(function(t){ return ids[t.engagementId]; });
@@ -1430,8 +1455,7 @@
     var dueToday = open.filter(function(t){ return normDate(t.dueDate)===today; }).length;
     var weekAgo = Date.now() - 7*864e5;
     var doneWeek = all.filter(function(t){ return t.status==='done' && Number(t.completedAt) > weekAgo; }).length;
-    var badge = document.getElementById('todoBadge');
-    badge.textContent = overdue; badge.style.display = overdue ? 'inline-block' : 'none';
+    updateTodoBadge();
 
     var kp = [
       { label:'Open tasks', value:open.length, glow:'var(--accent-web)' },
@@ -2117,6 +2141,72 @@
     pbQueue = pbQueue.then(run, run);
     return pbQueue;
   }
+
+  /* ---- Client attachments: agreement / proposal / work order ----
+     Stored in the same playbook record as the client (chunked 'attachments'
+     fields, so they sync to the Google Sheet like everything else).
+     Sheet storage caps the total at ~240KB of file data per client. */
+  var ATT_KINDS = ['Agreement','Proposal','Work order','Other'];
+  var ATT_ICON = { Agreement:'📄', Proposal:'📑', 'Work order':'🧾', Other:'📎' };
+  function attLoad(eng){
+    var o = pbParse(pbRecord(eng.id), 'attachments');
+    return (o && Array.isArray(o.files)) ? o.files : [];
+  }
+  function attSize(n){ n = Number(n)||0; if(n>=1048576) return (n/1048576).toFixed(1)+' MB'; if(n>=1024) return Math.round(n/1024)+' KB'; return n+' B'; }
+  /* View via a blob URL — a raw data: URL is blocked for top-level navigation in Chrome. */
+  function attOpen(f){
+    var parts = String(f.data || '').split(','), mime = (parts[0].match(/data:([^;]+)/) || [])[1] || 'application/octet-stream';
+    try{
+      var bin = atob(parts[1] || ''), bytes = new Uint8Array(bin.length);
+      for(var i=0;i<bin.length;i++) bytes[i] = bin.charCodeAt(i);
+      window.open(URL.createObjectURL(new Blob([bytes], { type: mime })), '_blank');
+    }catch(e){ window.open(f.data, '_blank'); }
+  }
+  function attSave(eng, files){
+    return savePlaybook(eng.id, 'attachments', { files: files }).then(function(ok){
+      if(ok) openClientHub(eng);
+      return ok;
+    });
+  }
+  function attAddFile(eng, kind, file){
+    if(!file) return;
+    if(!/^(application\/pdf|image\/)/.test(file.type || '')){
+      var okExt = /\.(pdf|png|jpe?g|webp)$/i.test(file.name || '');
+      if(!okExt){ toast('Please attach a PDF or an image'); return; }
+    }
+    var reader = new FileReader();
+    reader.onload = function(){
+      var dataUrl = String(reader.result || '');
+      var files = attLoad(eng);
+      var next = files.concat([{ id: uid(), kind: kind, name: file.name, type: file.type || '', size: file.size, data: dataUrl, addedAt: Date.now() }]);
+      var total;
+      try{ total = JSON.stringify({ files: next }).length; }catch(e){ total = 1e9; }
+      if(total > PB_CHUNK*PB_MAXCHUNKS - 2000){ toast('Too large — attachments are capped at ~150KB per client (Sheet storage limit). Compress the file and try again.'); return; }
+      attSave(eng, next).then(function(ok){ if(ok) toast('Attachment added'); });
+    };
+    reader.onerror = function(){ toast('Could not read that file'); };
+    reader.readAsDataURL(file);
+  }
+  function attRemove(eng, id){
+    if(!confirm('Remove this attachment?')) return;
+    attSave(eng, attLoad(eng).filter(function(f){ return f.id!==id; })).then(function(ok){ if(ok) toast('Attachment removed'); });
+  }
+  function attHtml(eng){
+    var files = attLoad(eng);
+    var rows = files.length ? files.map(function(f){
+      return '<div class="att-row"><span class="att-ico">'+(ATT_ICON[f.kind] || '📎')+'</span>'+
+        '<span class="att-txt"><b>'+escapeHtml(f.name)+'</b><small>'+escapeHtml(f.kind)+' · '+attSize(f.size)+(f.addedAt ? ' · '+normDate(new Date(f.addedAt).toISOString().slice(0,10)) : '')+'</small></span>'+
+        '<span class="att-actions"><button class="btn btn-sm" data-att-view="'+f.id+'" data-att-eng="'+eng.id+'">View</button>'+
+        '<a class="btn btn-sm" href="'+f.data+'" download="'+escapeHtml(f.name)+'">Download</a>'+
+        '<button class="btn btn-sm btn-danger" data-att-del="'+f.id+'" data-att-eng="'+eng.id+'">Remove</button></span></div>';
+    }).join('') : '<div class="table-empty">No agreement, proposal or work order attached yet.</div>';
+    var kinds = ATT_KINDS.map(function(k){ return '<option value="'+k+'">'+k+'</option>'; }).join('');
+    return '<div class="group-title">Attachments</div><div class="att-list">'+rows+'</div>'+
+      '<div class="att-add"><select id="attKind" aria-label="Document type">'+kinds+'</select>'+
+      '<button class="btn btn-sm btn-primary" data-att-add="'+eng.id+'">＋ Attach file</button>'+
+      '<span class="mhint" style="margin:0">PDF or image · up to ~150KB total per client (Sheet storage limit)</span></div>'+
+      '<input type="file" id="attFile" data-att-eng="'+eng.id+'" accept=".pdf,image/*" style="display:none">';
+  }
   function pbDefaults(eng){
     var s = PB_SEED[slugify(eng.clientName)];
     if(s) return JSON.parse(JSON.stringify(s));
@@ -2237,7 +2327,7 @@
     PB && pbSaveNow(); PB = null;
     var d = deptOf(eng.department), sm = statusMeta(eng.status), social = eng.department==='social';
     var info = [];
-    if(eng.revenue) info.push(['Monthly revenue', fmtMoney(eng.revenue)+'/mo']);
+    if(eng.revenue) info.push([revLabel(eng.department), fmtMoney(eng.revenue)+(isOneTimeDept(eng.department)?' one-time':'/mo')]);
     if(eng.startDate) info.push(['Started', normDate(eng.startDate)]);
     if(eng.endDate) info.push(['Ended', normDate(eng.endDate)]);
     if(eng.contact) info.push(['Contact', eng.contact]);
@@ -2256,7 +2346,7 @@
         tile('knowledge', nk ? nk+' section'+(nk===1?'':'s')+' · import / export JSON' : 'Not set up yet — download the template')+'</div>';
     }
     openModal('<h3>'+escapeHtml(eng.clientName)+'</h3><p class="mhint"><span class="dept-tag" style="color:'+d.hex+'">'+d.label+'</span> '+
-      '<span class="status-pill" style="color:'+sm.color+';background:'+sm.color+'22;margin-left:6px">'+sm.label+'</span></p>'+infoHtml+notes+tiles+
+      '<span class="status-pill" style="color:'+sm.color+';background:'+sm.color+'22;margin-left:6px">'+sm.label+'</span></p>'+infoHtml+notes+attHtml(eng)+tiles+
       '<div class="modal-actions"><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" data-hub-edit="'+eng.id+'">Edit client details</button>'+
       (eng.status==='active' ? '<button class="btn" data-hub-todo="'+eng.id+'">To-do board</button>' : '')+'</div><button class="btn btn-primary" id="hubClose">Close</button></div>');
     document.getElementById('hubClose').onclick = closeModal;
@@ -2657,7 +2747,7 @@
       return '<div class="group-title"><span class="dot" style="background:'+d.color+'"></span>'+d.label+' · '+items.length+'</div><div class="cards">'+
         items.map(function(e){
           var sm = statusMeta(e.status);
-          var meta = (e.endDate ? 'Ended '+escapeHtml(normDate(e.endDate)) : (e.revenue ? fmtMoney(e.revenue)+'/mo' : 'No revenue logged'));
+          var meta = (e.endDate ? 'Ended '+escapeHtml(normDate(e.endDate)) : revText(e));
           return '<div class="card" data-open-engagement="'+e.id+'"><div><div class="card-name" style="'+(sm.strike?'text-decoration:line-through;':'')+(sm.dim?'color:var(--text-muted);':'')+'">'+escapeHtml(e.clientName)+'</div><div class="card-rev">'+meta+'</div></div>'+
             '<span class="status-pill" style="color:'+sm.color+';background:'+sm.color+'22">'+sm.label+'</span></div>';
         }).join('') + '</div>';
@@ -2677,11 +2767,11 @@
       var logs = STATE.revenueLog.filter(function(r){ return sel==='all' || monthKey(r)===sel; });
       var rec = sumBy(logs.filter(function(r){return r.type!=='addon';}), function(r){return r.amount;});
       var add = sumBy(logs.filter(function(r){return r.type==='addon';}), function(r){return r.amount;});
-      var mrr = sumBy(activeEngagements(), function(e){return e.revenue;});
+      var mrr = sumBy(activeEngagements().filter(function(e){return e.department!=='web';}), function(e){return e.revenue;});
       var rows = DEPTS.map(function(d){
         var mr = sumBy(activeEngagements().filter(function(e){return e.department===d.key;}), function(e){return e.revenue;});
         var lg = sumBy(logs.filter(function(r){return r.department===d.key;}), function(r){return r.amount;});
-        return '<tr><td><span class="dept-tag" style="color:'+d.hex+'">'+d.label+'</span></td><td>'+fmtMoney(mr)+'</td><td>'+fmtMoney(lg)+'</td></tr>';
+        return '<tr><td><span class="dept-tag" style="color:'+d.hex+'">'+d.label+'</span></td><td>'+fmtMoney(mr)+(d.key==='web'?' one-time':'')+'</td><td>'+fmtMoney(lg)+'</td></tr>';
       }).join('');
       var general = sumBy(logs.filter(function(r){ return !r.department || r.department==='all'; }), function(r){return r.amount;});
       rows += '<tr><td>All departments</td><td>—</td><td>'+fmtMoney(general)+'</td></tr>';
@@ -2691,7 +2781,7 @@
           '<div class="fin-card"><div class="label">Total logged · '+(sel==='all'?'all months':sel)+'</div><div class="value">'+fmtMoney(rec+add)+'</div></div>'+
           '<div class="fin-card"><div class="label">Recurring logged</div><div class="value">'+fmtMoney(rec)+'</div></div>'+
           '<div class="fin-card"><div class="label">Add-on / project logged</div><div class="value">'+fmtMoney(add)+'</div></div>'+
-        '</div><div class="table-scroll"><table class="revlog-table"><thead><tr><th>Department</th><th>Active MRR</th><th>Logged</th></tr></thead><tbody>'+rows+'</tbody></table></div>';
+        '</div><div class="table-scroll"><table class="revlog-table"><thead><tr><th>Department</th><th>Active MRR / one-time</th><th>Logged</th></tr></thead><tbody>'+rows+'</tbody></table></div>';
     }
     paint(m);
     document.getElementById('fin_month').onchange = function(){ paint(this.value || 'all'); };
@@ -2710,7 +2800,7 @@
         '<div class="field"><label>Client name</label><input required id="f_name" value="'+escapeHtml(e.clientName)+'" placeholder="e.g. Strata"></div>'+
         '<div class="row2"><div class="field"><label>Department</label><select id="f_dept">'+deptOptionsHtml(e.department)+'</select></div>'+
         '<div class="field"><label>Status</label><select id="f_status">'+statusOptionsHtml(e.department, e.status)+'</select></div></div>'+
-        '<div class="row2"><div class="field"><label>Monthly revenue (৳)</label><input id="f_rev" type="number" min="0" step="1" value="'+(e.revenue||'')+'" placeholder="0"></div>'+
+        '<div class="row2"><div class="field"><label id="f_revLabel">'+revLabel(e.department)+' (৳)</label><input id="f_rev" type="number" min="0" step="1" value="'+(e.revenue||'')+'" placeholder="0"></div>'+
         '<div class="field"><label>Start date</label><input id="f_start" type="date" value="'+escapeHtml(normDate(e.startDate))+'"></div></div>'+
         '<div class="field" id="f_endWrap" style="display:'+(showEnd?'block':'none')+'"><label>End date</label><input id="f_end" type="date" value="'+escapeHtml(normDate(e.endDate))+'"></div>'+
         '<div class="field"><label>Contact info</label><input id="f_contact" value="'+escapeHtml(e.contact||'')+'" placeholder="Name · phone · email"></div>'+
@@ -2727,6 +2817,7 @@
     document.getElementById('engCancel').onclick = closeModal;
     document.getElementById('f_dept').onchange = function(){
       document.getElementById('f_status').innerHTML = statusOptionsHtml(this.value, null);
+      document.getElementById('f_revLabel').textContent = revLabel(this.value)+' (৳)';
       toggleEndDate(document.getElementById('f_status').value);
     };
     document.getElementById('f_status').onchange = function(){ toggleEndDate(this.value); };
@@ -2769,7 +2860,7 @@
         '<div class="row2"><div class="field"><label>Phone / WhatsApp</label><input id="pr_phone" value="'+escapeHtml(p.phone||'')+'" placeholder="+880…"></div>'+
         '<div class="field"><label>Email</label><input id="pr_email" type="email" value="'+escapeHtml(p.email||'')+'" placeholder="name@company.com"></div></div>'+
         '<div class="row2"><div class="field"><label>Service line</label><select id="pr_dept">'+deptOptionsHtml(p.department)+'</select></div>'+
-        '<div class="field"><label>Expected value / month (৳)</label><input id="pr_value" type="number" min="0" value="'+(p.value||'')+'" placeholder="0"></div></div>'+
+        '<div class="field"><label id="pr_valueLabel">'+(p.department==='web'?'Expected value — one-time (৳)':'Expected value / month (৳)')+'</label><input id="pr_value" type="number" min="0" value="'+(p.value||'')+'" placeholder="0"></div></div>'+
         '<div class="field"><label>Scope of service</label><textarea id="pr_scope" placeholder="What they need — e.g. 12 posts/mo + ads management">'+escapeHtml(p.scope||'')+'</textarea></div>'+
         '<div class="row2"><div class="field"><label>Stage</label><select id="pr_stage">'+stageOpts+'</select></div>'+
         '<div class="field"><label>Lead source</label><input id="pr_source" list="srcList" value="'+escapeHtml(p.source||'')+'" placeholder="Referral, Facebook…">'+srcList+'</div></div>'+
@@ -2802,6 +2893,9 @@
     }
     document.getElementById('pr_stage').onchange = function(){
       if(P_OPEN.indexOf(this.value)===-1) document.getElementById('pr_fu').value = 'none';
+    };
+    document.getElementById('pr_dept').onchange = function(){
+      document.getElementById('pr_valueLabel').textContent = this.value==='web' ? 'Expected value — one-time (৳)' : 'Expected value / month (৳)';
     };
     document.getElementById('prCancel').onclick = closeModal;
     if(!canEdit()){
@@ -2895,7 +2989,7 @@
     var defMonth = (STATE.revMonth && STATE.revMonth!=='all') ? STATE.revMonth : curMonth();
     var deptOpts = '<option value="all">All departments</option>' + deptOptionsHtml('');
     openModal(
-      '<h3>Log revenue</h3><p class="mhint">Add a monthly revenue figure.</p>'+
+      '<h3>Log revenue</h3><p class="mhint">Add a revenue figure. Website Dev is one-time — log it as Add-on / project.</p>'+
       '<form id="revForm">'+
         '<div class="row2"><div class="field"><label>Month</label><input required id="r_month" type="month" value="'+defMonth+'"></div>'+
         '<div class="field"><label>Amount (৳)</label><input required id="r_amount" type="number" min="0" placeholder="0"></div></div>'+
@@ -3036,6 +3130,15 @@
   document.getElementById('btnFinance').onclick = function(){ openFinanceModal(); };
   document.getElementById('btnShare').onclick = function(){ openShareModal(); };
   document.body.addEventListener('change', function(e){
+    if(e.target.id==='attFile'){
+      var af = e.target.files && e.target.files[0];
+      var kindEl = document.getElementById('attKind');
+      var ae = null;
+      STATE.engagements.forEach(function(x){ if(x.id===e.target.getAttribute('data-att-eng')) ae = x; });
+      if(af && ae) attAddFile(ae, kindEl ? kindEl.value : 'Other', af);
+      e.target.value = '';
+      return;
+    }
     if(e.target.id==='pbFile'){
       var f = e.target.files && e.target.files[0];
       if(f && PB){ var rd = new FileReader(); rd.onload = function(){ pbHandleImport(String(rd.result||'')); }; rd.readAsText(f); }
@@ -3164,6 +3267,18 @@
     if(hubEdit){ var he = engById(hubEdit.getAttribute('data-hub-edit')); if(he) openEngagementModal(he); return; }
     var hubTodo = t.closest('[data-hub-todo]');
     if(hubTodo){ closeModal(); STATE.todoClient = hubTodo.getAttribute('data-hub-todo'); STATE.todoMode = 'boards'; STATE.todoFilter = 'all'; setView('todo'); renderTodo(); return; }
+    /* ---- client attachments ---- */
+    var attAdd = t.closest('[data-att-add]');
+    if(attAdd){ var fi = document.getElementById('attFile'); if(fi) fi.click(); return; }
+    var attView = t.closest('[data-att-view]');
+    if(attView){
+      var ve = engById(attView.getAttribute('data-att-eng'));
+      var vf = ve && attLoad(ve).filter(function(f){ return f.id===attView.getAttribute('data-att-view'); })[0];
+      if(vf && vf.data) attOpen(vf);
+      return;
+    }
+    var attDel = t.closest('[data-att-del]');
+    if(attDel){ var de = engById(attDel.getAttribute('data-att-eng')); if(de) attRemove(de, attDel.getAttribute('data-att-del')); return; }
     var pbOpenBtn = t.closest('[data-pb-open]');
     if(pbOpenBtn){ var pe = engById(pbOpenBtn.getAttribute('data-eng')); if(pe) openPlaybookPage(pe, pbOpenBtn.getAttribute('data-pb-open')); return; }
     if(PB && document.getElementById('pbBody')){
@@ -3319,6 +3434,7 @@
   } else {
     try{ var sv = sessionStorage.getItem('signalroom_view'); if(sv && document.getElementById('view-'+sv)) setView(sv); }catch(e){}
     initData();
+    if(!badgeTimer) badgeTimer = setInterval(updateTodoBadge, 60000);
   }
 
 })();
