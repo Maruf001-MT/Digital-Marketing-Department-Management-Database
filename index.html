@@ -533,6 +533,7 @@
       <button class="nav-btn" data-view="todo">To-do <span class="nav-badge" id="todoBadge"></span></button>
       <button class="nav-btn" data-view="projects">Projects</button>
       <button class="nav-btn" data-view="revenue">Revenue</button>
+      <button class="nav-btn" data-view="late">Late notes</button>
     </nav>
   </div>
 </div>
@@ -621,6 +622,15 @@
     </div>
     <div class="kpis four" id="revKpis"></div>
     <div class="panel table-scroll"><table class="revlog-table" id="revTable"></table></div>
+  </div>
+
+  <!-- ============ LATE NOTES ============ -->
+  <div class="view" id="view-late">
+    <div class="section-head">
+      <div><h2>Late notes</h2><span class="sub">Why someone was late — the machine keeps the time, this keeps the reason</span></div>
+      <div class="head-actions"><input type="month" id="lateMonthInput" class="month-input" aria-label="Select month"></div>
+    </div>
+    <div id="lateBody"></div>
   </div>
 
   <p class="mode-note" id="modeNote"></p>
@@ -712,8 +722,8 @@
   var SHARE_TOKEN = null; try{ SHARE_TOKEN = new URLSearchParams(location.search).get('share'); }catch(e){}
   var SHARE_MODE = !!SHARE_TOKEN, SHARE_PERM = 'view';
   function canEdit(){ return !SHARE_MODE || SHARE_PERM==='edit'; }
-  var STATE = { engagements: [], projects: [], revenueLog: [], prospects: [], shares: [], todos: [], playbooks: [], todoClient: null, todoMode: 'boards', todoFilter: 'all',
-    search:'', projFilterDept:'all', projFilterStatus:'all', pipeFilter:'all', revMonth: curMonth(), view:'overview' };
+  var STATE = { engagements: [], projects: [], revenueLog: [], prospects: [], shares: [], todos: [], playbooks: [], lateNotes: [], lateMembers: [], todoClient: null, todoMode: 'boards', todoFilter: 'all',
+    search:'', projFilterDept:'all', projFilterStatus:'all', pipeFilter:'all', revMonth: curMonth(), lateMonth: curMonth(), lateFilter: 'all', view:'overview' };
   var MODE = 'local';
   var SHEETS_URL = null;
   var pollTimer = null;
@@ -748,12 +758,13 @@
         var p = JSON.parse(raw);
         STATE.engagements = p.engagements || []; STATE.projects = p.projects || [];
         STATE.revenueLog = p.revenueLog || []; STATE.prospects = p.prospects || []; STATE.todos = p.todos || []; STATE.playbooks = p.playbooks || [];
+        STATE.lateNotes = p.lateNotes || []; STATE.lateMembers = p.lateMembers || [];
       }
     }catch(e){}
   }
   function localSave(){
     try{ localStorage.setItem('signalroom_data', JSON.stringify({
-      engagements: STATE.engagements, projects: STATE.projects, revenueLog: STATE.revenueLog, prospects: STATE.prospects, todos: STATE.todos, playbooks: STATE.playbooks })); }catch(e){}
+      engagements: STATE.engagements, projects: STATE.projects, revenueLog: STATE.revenueLog, prospects: STATE.prospects, todos: STATE.todos, playbooks: STATE.playbooks, lateNotes: STATE.lateNotes, lateMembers: STATE.lateMembers })); }catch(e){}
   }
   function seedLocalIfEmpty(){
     if(STATE.engagements.length===0 && STATE.projects.length===0 && STATE.revenueLog.length===0){
@@ -768,7 +779,7 @@
   function cacheSave(){
     if(MODE!=='sheets' || SHARE_MODE) return;
     try{ localStorage.setItem(CACHE_KEY, JSON.stringify({
-      engagements: STATE.engagements, projects: STATE.projects, revenueLog: STATE.revenueLog, prospects: STATE.prospects, shares: STATE.shares, todos: STATE.todos, playbooks: STATE.playbooks })); }catch(e){}
+      engagements: STATE.engagements, projects: STATE.projects, revenueLog: STATE.revenueLog, prospects: STATE.prospects, shares: STATE.shares, todos: STATE.todos, playbooks: STATE.playbooks, lateNotes: STATE.lateNotes, lateMembers: STATE.lateMembers })); }catch(e){}
   }
   function cacheLoad(){
     try{
@@ -777,6 +788,7 @@
       var p = JSON.parse(raw);
       STATE.engagements = p.engagements || []; STATE.projects = p.projects || [];
       STATE.revenueLog = p.revenueLog || []; STATE.prospects = p.prospects || []; STATE.shares = p.shares || []; STATE.todos = p.todos || []; STATE.playbooks = p.playbooks || [];
+      STATE.lateNotes = p.lateNotes || []; STATE.lateMembers = p.lateMembers || [];
       return true;
     }catch(e){ return false; }
   }
@@ -802,10 +814,14 @@
       sheetsGet('settings').catch(function(){ return null; }),
       sheetsGet('shares').catch(function(){ return null; }),
       sheetsGet('todos').catch(function(){ return null; }),
-      sheetsGet('playbooks').catch(function(){ return null; })
+      sheetsGet('playbooks').catch(function(){ return null; }),
+      sheetsGet('lateNotes').catch(function(){ return null; }),
+      sheetsGet('lateMembers').catch(function(){ return null; })
     ]);
     if(r[6]) STATE.todos = r[6];
     if(r[7]) STATE.playbooks = r[7];
+    if(r[8]) STATE.lateNotes = r[8];
+    if(r[9]) STATE.lateMembers = r[9];
     STATE.engagements = r[0]; STATE.projects = r[1]; STATE.revenueLog = r[2];
     if(r[3]) STATE.prospects = r[3];
     if(r[5]) STATE.shares = r[5];
@@ -1241,6 +1257,192 @@
       (p.scope?'<div class="scope">'+escapeHtml(p.scope)+'</div>':'')+
       '<div class="meta"><span class="dept-tag" style="color:'+d.hex+'">'+d.label+'</span>'+(p.value?'<span class="card-rev">'+fmtMoney(p.value)+(p.department==='web'?' one-time':'/mo')+'</span>':'')+'</div>'+
       fuHtml+(links?'<div class="links">'+links+'</div>':'')+'</div>';
+  }
+
+  /* ============================= LATE NOTES ============================= */
+  /* Attendance late-notes only: the machine keeps the time, this keeps the
+     reason (date + how late + why). One person sees only their own notes;
+     the admin (department password) sees everyone's. Members prove who they
+     are with a 4-digit PIN (SHA-256 hash — a privacy screen, not high
+     security). Stored in the lateNotes / lateMembers collections. */
+  var lateSeedTried = false;
+  function lateMemberById(id){ return STATE.lateMembers.filter(function(m){ return m.id===id; })[0]; }
+  function lateSessionMember(){
+    try{ var id = sessionStorage.getItem('signalroom_late_member'); }catch(e){ id = null; }
+    return id ? lateMemberById(id) : null;
+  }
+  function lateIsAdmin(){ try{ return sessionStorage.getItem('signalroom_late_admin')==='1'; }catch(e){ return false; } }
+  function lateSignOut(){ try{ sessionStorage.removeItem('signalroom_late_member'); sessionStorage.removeItem('signalroom_late_admin'); }catch(e){} STATE.lateFilter = 'all'; renderLate(); }
+  function lateEnsureSeed(){
+    if(lateSeedTried || STATE.lateMembers.length) return;
+    lateSeedTried = true;
+    if(MODE!=='local') return; /* sheets mode: the admin adds the first member (see empty state) */
+    addDoc('lateMembers', { name:'Team Member 1', pinHash:'', createdAt: Date.now() });
+  }
+  function lateMonthNotes(){
+    return STATE.lateNotes.filter(function(n){ return String(n.date||'').slice(0,7)===STATE.lateMonth; })
+      .sort(function(a,b){ return String(b.date||'').localeCompare(String(a.date||'')); });
+  }
+  function lateRowHtml(n, canManage){
+    var m = lateMemberById(n.memberId);
+    return '<div class="att-row"><span class="att-ico">📅</span>'+
+      '<span class="att-txt"><b>'+escapeHtml(n.date||'—')+' · '+(Number(n.minutes)||0)+' min late</b>'+
+      '<small>'+escapeHtml(m ? m.name : 'Unknown member')+' · '+escapeHtml(n.reason||'')+'</small></span>'+
+      (canManage ? '<span class="att-actions"><button class="btn btn-sm" data-late-edit="'+n.id+'">Edit</button>'+
+      '<button class="btn btn-sm btn-danger" data-late-del="'+n.id+'">Delete</button></span>' : '')+'</div>';
+  }
+  function renderLate(){
+    var body = document.getElementById('lateBody'); if(!body) return;
+    var mi = document.getElementById('lateMonthInput'); if(mi) mi.value = STATE.lateMonth;
+    lateEnsureSeed();
+    var admin = lateIsAdmin(), me = lateSessionMember();
+    /* ---- not signed in: pick who you are ---- */
+    if(!admin && !me){
+      if(!STATE.lateMembers.length){
+        body.innerHTML = '<div class="panel"><h3>No members yet</h3><p class="mhint">The admin adds the first member, then each person sets their own 4-digit PIN.</p>'+
+          '<button class="btn btn-primary" data-late-admin>Admin — add the first member</button></div>';
+        return;
+      }
+      body.innerHTML = '<div class="panel"><h3>Who are you?</h3><p class="mhint">Pick your name. First time, you set a 4-digit PIN — after that, only your PIN opens your notes. Nobody else can see them.</p><div class="att-list">'+
+        STATE.lateMembers.map(function(m){
+          return '<button class="att-row" data-late-member="'+m.id+'"><span class="att-ico">👤</span><span class="att-txt"><b>'+escapeHtml(m.name)+'</b><small>'+(m.pinHash ? 'PIN set — enter it to continue' : 'First time — set your 4-digit PIN')+'</small></span><span class="hub-arrow">›</span></button>';
+        }).join('')+'</div>'+
+        '<div style="margin-top:14px"><button class="btn" data-late-admin>Admin — see everyone</button></div></div>';
+      return;
+    }
+    /* ---- admin: everyone, per month ---- */
+    if(admin){
+      var notes = lateMonthNotes();
+      var shown = STATE.lateFilter==='all' ? notes : notes.filter(function(n){ return n.memberId===STATE.lateFilter; });
+      var chips = [{key:'all',label:'All members'}].concat(STATE.lateMembers.map(function(m){ return {key:m.id,label:m.name}; }));
+      var summary = STATE.lateMembers.map(function(m){
+        var mn = notes.filter(function(n){ return n.memberId===m.id; });
+        return '<div class="fin-card"><div class="label">'+escapeHtml(m.name)+'</div><div class="value">'+mn.length+' late · '+sumBy(mn, function(n){ return n.minutes; })+' min</div></div>';
+      }).join('');
+      var groups = (STATE.lateFilter==='all' ? STATE.lateMembers : STATE.lateMembers.filter(function(m){ return m.id===STATE.lateFilter; })).map(function(m){
+        var mn = shown.filter(function(n){ return n.memberId===m.id; });
+        if(!mn.length) return '';
+        return '<div class="group-title">'+escapeHtml(m.name)+' · '+mn.length+'</div><div class="att-list">'+mn.map(function(n){ return lateRowHtml(n, true); }).join('')+'</div>';
+      }).join('') || '<div class="table-empty">No late notes for '+STATE.lateMonth+'.</div>';
+      var manage = '<div class="group-title">Members</div><div class="att-list">'+STATE.lateMembers.map(function(m){
+        return '<div class="att-row"><span class="att-ico">👤</span><span class="att-txt"><b>'+escapeHtml(m.name)+'</b><small>'+(m.pinHash ? 'PIN set' : 'No PIN yet')+'</small></span>'+
+          '<span class="att-actions"><button class="btn btn-sm" data-late-rename="'+m.id+'">Rename</button>'+
+          (m.pinHash ? '<button class="btn btn-sm" data-late-resetpin="'+m.id+'">Reset PIN</button>' : '')+'</span></div>';
+      }).join('')+'</div><div class="att-add"><button class="btn btn-sm btn-primary" data-late-addmember>＋ Add member</button>'+
+        '<button class="btn btn-sm" data-late-switch>Switch member</button></div>';
+      body.innerHTML =
+        '<div class="kpis four" style="margin-bottom:14px"><div class="kpi"><div class="label">Late days · '+STATE.lateMonth+'</div><div class="value">'+notes.length+'</div></div>'+
+        '<div class="kpi"><div class="label">Total minutes late</div><div class="value">'+sumBy(notes, function(n){ return n.minutes; })+'</div></div></div>'+
+        '<div class="filters">'+chips.map(function(c){ return '<button class="chip'+(STATE.lateFilter===c.key?' active':'')+'" data-late-filter="'+c.key+'">'+escapeHtml(c.label)+'</button>'; }).join('')+'</div>'+
+        '<div style="margin-bottom:16px"><button class="btn btn-primary" data-late-add>＋ Add late note</button></div>'+
+        (summary ? '<div class="fin-grid" style="margin-bottom:16px">'+summary+'</div>' : '')+groups+
+        '<div style="margin-top:18px">'+manage+'</div>';
+      return;
+    }
+    /* ---- member: only my notes ---- */
+    var mine = lateMonthNotes().filter(function(n){ return n.memberId===me.id; });
+    body.innerHTML =
+      '<div class="kpis four" style="margin-bottom:14px"><div class="kpi"><div class="label">Your late days · '+STATE.lateMonth+'</div><div class="value">'+mine.length+'</div></div>'+
+      '<div class="kpi"><div class="label">Total minutes late</div><div class="value">'+sumBy(mine, function(n){ return n.minutes; })+'</div></div></div>'+
+      '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px"><button class="btn btn-primary" data-late-add>＋ Add late note</button>'+
+      '<button class="btn" data-late-switch>Switch member</button><span class="mhint" style="align-self:center">Signed in as '+escapeHtml(me.name)+' — only you can see these notes.</span></div>'+
+      (mine.length ? '<div class="att-list">'+mine.map(function(n){ return lateRowHtml(n, true); }).join('')+'</div>'
+        : '<div class="table-empty">No late notes for '+STATE.lateMonth+' — good month so far.</div>');
+  }
+  function openLateModal(existing, presetMemberId){
+    var admin = lateIsAdmin(), me = lateSessionMember();
+    var n = existing || { date: todayStr(), minutes: '', reason: '', memberId: presetMemberId || (me ? me.id : (STATE.lateMembers[0] && STATE.lateMembers[0].id)) };
+    if(existing && !admin && (!me || existing.memberId!==me.id)){ toast('This note is not yours'); return; }
+    var isEdit = !!existing;
+    var memberSel = admin ? '<div class="field"><label>Member</label><select id="ln_member">'+STATE.lateMembers.map(function(m){ return '<option value="'+m.id+'"'+(m.id===n.memberId?' selected':'')+'>'+escapeHtml(m.name)+'</option>'; }).join('')+'</select></div>' : '';
+    openModal(
+      '<h3>'+(isEdit?'Edit late note':'Add late note')+'</h3><p class="mhint">Only the reason goes here — the machine already has the time.</p>'+
+      '<form id="lnForm">'+memberSel+
+        '<div class="row2"><div class="field"><label>Date</label><input required id="ln_date" type="date" value="'+escapeHtml(normDate(n.date))+'"></div>'+
+        '<div class="field"><label>How late (minutes)</label><input required id="ln_min" type="number" min="0" step="1" value="'+(n.minutes==null?'':n.minutes)+'" placeholder="e.g. 25"></div></div>'+
+        '<div class="field"><label>Why late?</label><textarea required id="ln_reason" placeholder="Traffic, family emergency, overslept…">'+escapeHtml(n.reason||'')+'</textarea></div>'+
+        '<div class="modal-actions"><span></span><div style="display:flex;gap:8px"><button type="button" class="btn btn-ghost" id="lnCancel">Cancel</button><button type="submit" class="btn btn-primary">'+(isEdit?'Save changes':'Add note')+'</button></div></div>'+
+      '</form>'
+    );
+    document.getElementById('lnCancel').onclick = closeModal;
+    document.getElementById('lnForm').onsubmit = async function(ev){
+      ev.preventDefault();
+      var data = {
+        memberId: admin ? document.getElementById('ln_member').value : n.memberId,
+        date: document.getElementById('ln_date').value,
+        minutes: Number(document.getElementById('ln_min').value)||0,
+        reason: document.getElementById('ln_reason').value.trim()
+      };
+      if(!data.date || !data.reason) return;
+      if(isEdit){ closeModal(); await updateDoc('lateNotes', n.id, data); toast('Note updated'); }
+      else{ data.createdAt = Date.now(); if(await addDoc('lateNotes', data)){ toast('Late note added'); closeModal(); } }
+    };
+  }
+  function openLatePinModal(member){
+    var hasPin = !!member.pinHash;
+    openModal(
+      '<h3>'+escapeHtml(member.name)+'</h3><p class="mhint">'+(hasPin ? 'Enter your 4-digit PIN to see your notes.' : 'First time — set a 4-digit PIN. Only you will know it.')+'</p>'+
+      '<form id="lpForm"><div class="field"><label>'+(hasPin ? 'PIN' : 'Set PIN (4 digits)')+'</label><input required id="lp_pin" type="password" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" placeholder="••••" autocomplete="off"></div>'+
+      (hasPin ? '' : '<div class="field"><label>Confirm PIN</label><input required id="lp_pin2" type="password" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" placeholder="••••" autocomplete="off"></div>')+
+      '<div class="modal-actions"><span></span><div style="display:flex;gap:8px"><button type="button" class="btn btn-ghost" id="lpCancel">Cancel</button><button type="submit" class="btn btn-primary">'+(hasPin ? 'Continue' : 'Set PIN')+'</button></div></div></form>'
+    );
+    document.getElementById('lpCancel').onclick = closeModal;
+    document.getElementById('lpForm').onsubmit = async function(ev){
+      ev.preventDefault();
+      var pin = document.getElementById('lp_pin').value.trim();
+      if(!/^\d{4}$/.test(pin)){ toast('PIN must be 4 digits'); return; }
+      if(hasPin){
+        if((await sha256(pin))===member.pinHash){
+          try{ sessionStorage.setItem('signalroom_late_member', member.id); }catch(e){}
+          closeModal(); renderLate();
+        } else toast('Wrong PIN — try again.');
+      } else {
+        var pin2 = document.getElementById('lp_pin2').value.trim();
+        if(pin!==pin2){ toast('PINs do not match'); return; }
+        var hash = await sha256(pin);
+        closeModal();
+        if(await updateDoc('lateMembers', member.id, { pinHash: hash })){
+          try{ sessionStorage.setItem('signalroom_late_member', member.id); }catch(e){}
+          toast('PIN set — only you can open your notes now'); renderLate();
+        }
+      }
+    };
+  }
+  function openLateAdminModal(){
+    var needPass = !!AUTH_PASSWORD;
+    openModal(
+      '<h3>Admin — Late notes</h3><p class="mhint">'+(needPass ? 'Enter the department password to see everyone\u2019s late notes and manage members.' : 'No department password is set, so the admin view opens directly.')+'</p>'+
+      '<form id="laForm"><div class="field"><label>Department password</label><input id="la_pass" type="password" placeholder="Password" autocomplete="current-password"'+(needPass?' required':'')+'></div>'+
+      '<div class="modal-actions"><span></span><div style="display:flex;gap:8px"><button type="button" class="btn btn-ghost" id="laCancel">Cancel</button><button type="submit" class="btn btn-primary">Continue</button></div></div></form>'
+    );
+    document.getElementById('laCancel').onclick = closeModal;
+    document.getElementById('laForm').onsubmit = async function(ev){
+      ev.preventDefault();
+      var pass = document.getElementById('la_pass').value;
+      var ok = true;
+      if(AUTH_PASSWORD) ok = (await sha256(pass))===(await sha256(AUTH_PASSWORD));
+      if(ok){
+        try{ sessionStorage.setItem('signalroom_late_admin', '1'); sessionStorage.removeItem('signalroom_late_member'); }catch(e){}
+        closeModal(); renderLate();
+      } else toast('Wrong password — try again.');
+    };
+  }
+  function openLateMemberModal(existing){
+    var m = existing || { name: STATE.lateMembers.length ? '' : 'Team Member 1' };
+    var isEdit = !!existing;
+    openModal(
+      '<h3>'+(isEdit?'Rename member':'Add member')+'</h3><p class="mhint">'+(isEdit ? 'The name changes everywhere — their notes and PIN stay as they are.' : 'They will set their own 4-digit PIN the first time they open Late notes.')+'</p>'+
+      '<form id="lmForm"><div class="field"><label>Name</label><input required id="lm_name" value="'+escapeHtml(m.name)+'" placeholder="e.g. Team Member 1"></div>'+
+      '<div class="modal-actions"><span></span><div style="display:flex;gap:8px"><button type="button" class="btn btn-ghost" id="lmCancel">Cancel</button><button type="submit" class="btn btn-primary">'+(isEdit?'Save name':'Add member')+'</button></div></div></form>'
+    );
+    document.getElementById('lmCancel').onclick = closeModal;
+    document.getElementById('lmForm').onsubmit = async function(ev){
+      ev.preventDefault();
+      var name = document.getElementById('lm_name').value.trim();
+      if(!name) return;
+      if(isEdit){ closeModal(); await updateDoc('lateMembers', m.id, { name: name }); toast('Member renamed'); }
+      else{ if(await addDoc('lateMembers', { name: name, pinHash:'', createdAt: Date.now() })){ toast('Member added'); closeModal(); } }
+    };
   }
 
   /* ============================= RENDER: PROJECTS ============================= */
@@ -2705,7 +2907,7 @@
   function render(){
     if(SHARE_MODE){ renderPipeline(); return; }
     renderKPIs(); renderFollowups(); renderDeptRevenue(); renderStatusDonut(); renderRevTrend();
-    renderBoard(); renderPipeline(); renderTodo(); renderProjFilters(); renderProjects(); renderRevenueView();
+    renderBoard(); renderPipeline(); renderTodo(); renderProjFilters(); renderProjects(); renderRevenueView(); renderLate();
   }
 
   /* ============================= VIEWS ============================= */
@@ -3198,6 +3400,7 @@
     if(sp){ updateDoc('shares', sp.getAttribute('data-share-perm'), { permission: sp.value }); toast('Permission updated'); }
   });
   document.getElementById('revMonthInput').onchange = function(){ STATE.revMonth = this.value || 'all'; renderRevenueView(); };
+  document.getElementById('lateMonthInput').onchange = function(){ STATE.lateMonth = this.value || curMonth(); renderLate(); };
   document.getElementById('btnRevThis').onclick = function(){ STATE.revMonth = curMonth(); renderRevenueView(); };
   document.getElementById('btnRevAll').onclick = function(){ STATE.revMonth = 'all'; renderRevenueView(); };
   document.getElementById('btnRefresh').onclick = async function(){
@@ -3279,6 +3482,31 @@
     }
     var attDel = t.closest('[data-att-del]');
     if(attDel){ var de = engById(attDel.getAttribute('data-att-eng')); if(de) attRemove(de, attDel.getAttribute('data-att-del')); return; }
+    /* ---- late notes ---- */
+    var lateMemberBtn = t.closest('[data-late-member]');
+    if(lateMemberBtn){ var lm = STATE.lateMembers.filter(function(x){ return x.id===lateMemberBtn.getAttribute('data-late-member'); })[0]; if(lm) openLatePinModal(lm); return; }
+    if(t.closest('[data-late-admin]')){ openLateAdminModal(); return; }
+    if(t.closest('[data-late-switch]')){ lateSignOut(); return; }
+    if(t.closest('[data-late-add]')){ openLateModal(null, lateIsAdmin() && STATE.lateFilter!=='all' ? STATE.lateFilter : null); return; }
+    var lateEdit = t.closest('[data-late-edit]');
+    if(lateEdit){ var le = STATE.lateNotes.filter(function(x){ return x.id===lateEdit.getAttribute('data-late-edit'); })[0]; if(le) openLateModal(le); return; }
+    var lateDel = t.closest('[data-late-del]');
+    if(lateDel){
+      var ld = STATE.lateNotes.filter(function(x){ return x.id===lateDel.getAttribute('data-late-del'); })[0];
+      if(ld && confirm('Delete this late note ('+ld.date+')?')) deleteDoc('lateNotes', ld.id).then(function(ok){ if(ok) toast('Note deleted'); });
+      return;
+    }
+    var lateFilter = t.closest('[data-late-filter]');
+    if(lateFilter){ STATE.lateFilter = lateFilter.getAttribute('data-late-filter'); renderLate(); return; }
+    var lateRename = t.closest('[data-late-rename]');
+    if(lateRename){ var rm = lateMemberById(lateRename.getAttribute('data-late-rename')); if(rm) openLateMemberModal(rm); return; }
+    if(t.closest('[data-late-addmember]')){ openLateMemberModal(null); return; }
+    var lateResetPin = t.closest('[data-late-resetpin]');
+    if(lateResetPin){
+      var rp = lateMemberById(lateResetPin.getAttribute('data-late-resetpin'));
+      if(rp && confirm('Reset the PIN for '+rp.name+'? They will set a new one next time they open Late notes.')) updateDoc('lateMembers', rp.id, { pinHash:'' }).then(function(ok){ if(ok) toast('PIN reset'); });
+      return;
+    }
     var pbOpenBtn = t.closest('[data-pb-open]');
     if(pbOpenBtn){ var pe = engById(pbOpenBtn.getAttribute('data-eng')); if(pe) openPlaybookPage(pe, pbOpenBtn.getAttribute('data-pb-open')); return; }
     if(PB && document.getElementById('pbBody')){
