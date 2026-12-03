@@ -1285,8 +1285,9 @@
   }
   function lateRowHtml(n, canManage){
     var m = lateMemberById(n.memberId);
+    var mins = Number(n.minutes)||0;
     return '<div class="att-row"><span class="att-ico">📅</span>'+
-      '<span class="att-txt"><b>'+escapeHtml(n.date||'—')+' · '+(Number(n.minutes)||0)+' min late</b>'+
+      '<span class="att-txt"><b>'+escapeHtml(n.date||'—')+(mins ? ' · '+mins+' min late' : ' · late')+'</b>'+
       '<small>'+escapeHtml(m ? m.name : 'Unknown member')+' · '+escapeHtml(n.reason||'')+'</small></span>'+
       (canManage ? '<span class="att-actions"><button class="btn btn-sm" data-late-edit="'+n.id+'">Edit</button>'+
       '<button class="btn btn-sm btn-danger" data-late-del="'+n.id+'">Delete</button></span>' : '')+'</div>';
@@ -1323,7 +1324,13 @@
         var mn = shown.filter(function(n){ return n.memberId===m.id; });
         if(!mn.length) return '';
         return '<div class="group-title">'+escapeHtml(m.name)+' · '+mn.length+'</div><div class="att-list">'+mn.map(function(n){ return lateRowHtml(n, true); }).join('')+'</div>';
-      }).join('') || '<div class="table-empty">No late notes for '+STATE.lateMonth+'.</div>';
+      }).join('');
+      /* notes saved before any member existed have no member linked — never hide them */
+      var orphans = shown.filter(function(n){ return !lateMemberById(n.memberId); });
+      if(orphans.length){
+        groups += '<div class="group-title">Unknown member · '+orphans.length+'</div><p class="mhint">These notes aren\u2019t linked to any member — Edit one to assign it to a member.</p><div class="att-list">'+orphans.map(function(n){ return lateRowHtml(n, true); }).join('')+'</div>';
+      }
+      if(!groups) groups = '<div class="table-empty">No late notes for '+STATE.lateMonth+'.</div>';
       var manage = '<div class="group-title">Members</div><div class="att-list">'+STATE.lateMembers.map(function(m){
         return '<div class="att-row"><span class="att-ico">👤</span><span class="att-txt"><b>'+escapeHtml(m.name)+'</b><small>'+(m.pinHash ? 'PIN set' : 'No PIN yet')+'</small></span>'+
           '<span class="att-actions"><button class="btn btn-sm" data-late-rename="'+m.id+'">Rename</button>'+
@@ -1351,6 +1358,7 @@
   }
   function openLateModal(existing, presetMemberId){
     var admin = lateIsAdmin(), me = lateSessionMember();
+    if(!existing && !STATE.lateMembers.length){ toast('Add a member first, then add the note'); openLateMemberModal(null); return; }
     var n = existing || { date: todayStr(), minutes: '', reason: '', memberId: presetMemberId || (me ? me.id : (STATE.lateMembers[0] && STATE.lateMembers[0].id)) };
     if(existing && !admin && (!me || existing.memberId!==me.id)){ toast('This note is not yours'); return; }
     var isEdit = !!existing;
@@ -1359,7 +1367,7 @@
       '<h3>'+(isEdit?'Edit late note':'Add late note')+'</h3><p class="mhint">Only the reason goes here — the machine already has the time.</p>'+
       '<form id="lnForm">'+memberSel+
         '<div class="row2"><div class="field"><label>Date</label><input required id="ln_date" type="date" value="'+escapeHtml(normDate(n.date))+'"></div>'+
-        '<div class="field"><label>How late (minutes)</label><input required id="ln_min" type="number" min="0" step="1" value="'+(n.minutes==null?'':n.minutes)+'" placeholder="e.g. 25"></div></div>'+
+        '<div class="field"><label>How late (minutes) — optional</label><input id="ln_min" type="number" min="0" step="1" value="'+(n.minutes==null?'':n.minutes)+'" placeholder="e.g. 25"></div></div>'+
         '<div class="field"><label>Why late?</label><textarea required id="ln_reason" placeholder="Traffic, family emergency, overslept…">'+escapeHtml(n.reason||'')+'</textarea></div>'+
         '<div class="modal-actions"><span></span><div style="display:flex;gap:8px"><button type="button" class="btn btn-ghost" id="lnCancel">Cancel</button><button type="submit" class="btn btn-primary">'+(isEdit?'Save changes':'Add note')+'</button></div></div>'+
       '</form>'
@@ -1370,7 +1378,7 @@
       var data = {
         memberId: admin ? document.getElementById('ln_member').value : n.memberId,
         date: document.getElementById('ln_date').value,
-        minutes: Number(document.getElementById('ln_min').value)||0,
+        minutes: (function(){ var v = document.getElementById('ln_min').value; return v==='' ? null : (Number(v)||0); })(),
         reason: document.getElementById('ln_reason').value.trim()
       };
       if(!data.date || !data.reason) return;
