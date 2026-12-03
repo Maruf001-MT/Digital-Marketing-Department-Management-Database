@@ -388,6 +388,9 @@
   .share-mode .nav, .share-mode #btnSettings, .share-mode #btnShare, .share-mode .mode-note{ display:none !important; }
   .share-mode .view{ display:none !important; }
   .share-mode #view-pipeline{ display:block !important; }
+  .late-only .nav, .late-only #btnSettings, .late-only #btnShare, .late-only #btnRefresh, .late-only .search, .late-only .mode-note{ display:none !important; }
+  .late-only .view{ display:none !important; }
+  .late-only #view-late{ display:block !important; }
   .share-row{ background: var(--surface-2); border:1px solid var(--border); border-radius:16px; padding:12px 14px; margin-bottom:10px; }
   .share-top{ display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:8px; }
   .share-link{ display:flex; gap:8px; }
@@ -721,6 +724,9 @@
   /* ============================= STATE ============================= */
   var SHARE_TOKEN = null; try{ SHARE_TOKEN = new URLSearchParams(location.search).get('share'); }catch(e){}
   var SHARE_MODE = !!SHARE_TOKEN, SHARE_PERM = 'view';
+  /* Members open Late notes directly, without the department password:
+     share the link with #late — the page shows only Late notes. */
+  var LATE_ONLY = location.hash === '#late' || new URLSearchParams(location.search).get('view') === 'late';
   function canEdit(){ return !SHARE_MODE || SHARE_PERM==='edit'; }
   var STATE = { engagements: [], projects: [], revenueLog: [], prospects: [], shares: [], todos: [], playbooks: [], lateNotes: [], lateMembers: [], todoClient: null, todoMode: 'boards', todoFilter: 'all',
     search:'', projFilterDept:'all', projFilterStatus:'all', pipeFilter:'all', revMonth: curMonth(), lateMonth: curMonth(), lateFilter: 'all', view:'overview' };
@@ -892,6 +898,15 @@
     setView('pipeline'); applySharePerm(); hideLock(); renderPipeline(); startPolling();
   }
 
+  /* ---- late-only link: members see just Late notes, no department password ---- */
+  async function initLateOnly(){
+    document.body.classList.add('late-only');
+    document.title = 'Late notes — Signal Room';
+    setView('late'); hideLock(); renderLate();
+    initData();
+    if(!badgeTimer) badgeTimer = setInterval(updateTodoBadge, 60000);
+  }
+
   /* ---- password lock ---- */
   var AUTH_PASSWORD = null, AUTH_LOADED = false, authRecordId = null, cachedAuth = null;
   async function sha256(s){
@@ -927,6 +942,7 @@
     setTimeout(function(){ var i=document.getElementById('lockPass'); if(i) i.focus(); }, 50);
   }
   function applyLockDecision(){
+    if(LATE_ONLY){ hideLock(); return; }
     if(MODE!=='sheets' || !AUTH_PASSWORD || isUnlocked()) hideLock(); else showLockForm();
   }
 
@@ -967,7 +983,8 @@
     updateModeNote();
 
     /* Decide the lock from what we already know — no waiting on the network if we've been here before. */
-    if(cachedAuth){
+    if(LATE_ONLY) hideLock();
+    else if(cachedAuth){
       if(cachedAuth.locked && !isUnlocked()) showLockForm(); else hideLock();
     } /* else: first visit on this device — lock screen stays in "Loading…" until the sheet answers */
 
@@ -2914,12 +2931,14 @@
 
   function render(){
     if(SHARE_MODE){ renderPipeline(); return; }
+    if(LATE_ONLY){ renderLate(); return; }
     renderKPIs(); renderFollowups(); renderDeptRevenue(); renderStatusDonut(); renderRevTrend();
     renderBoard(); renderPipeline(); renderTodo(); renderProjFilters(); renderProjects(); renderRevenueView(); renderLate();
   }
 
   /* ============================= VIEWS ============================= */
   function setView(v){
+    if(LATE_ONLY && v!=='late') v = 'late';
     STATE.view = v;
     Array.prototype.forEach.call(document.querySelectorAll('.view'), function(el){ el.classList.toggle('active', el.id==='view-'+v); });
     Array.prototype.forEach.call(document.querySelectorAll('.nav-btn'), function(b){ b.classList.toggle('active', b.getAttribute('data-view')===v); });
@@ -3665,7 +3684,9 @@
   applyThemeIcon();
 
   /* ============================= INIT ============================= */
-  if(SHARE_MODE){
+  if(LATE_ONLY){
+    initLateOnly();
+  } else if(SHARE_MODE){
     initShare();
   } else {
     try{ var sv = sessionStorage.getItem('signalroom_view'); if(sv && document.getElementById('view-'+sv)) setView(sv); }catch(e){}
