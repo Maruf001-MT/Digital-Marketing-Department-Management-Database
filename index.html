@@ -2401,7 +2401,7 @@
     }
   }
 };
-  var PB_CHUNK = 40000, PB_MAXCHUNKS = 6;
+  var PB_CHUNK = 40000, PB_MAXCHUNKS = 6, ATT_MAXCHUNKS = 25; /* attachments: 25 x 40KB = 1MB JSON ~ ~700KB of real file per client (Sheet cells cap at 50K chars; backend creates chunk columns on demand — verified live 2026-12-03 with a 25-chunk probe) */
   var PB_DAY_ALIAS = (function(){
     var m = {}, en = ['sunday','monday','tuesday','wednesday','thursday','friday','saturday'];
     en.forEach(function(d){ var full = d.charAt(0).toUpperCase()+d.slice(1); m[d] = full; m[d.slice(0,3)] = full; });
@@ -2502,25 +2502,27 @@
 
   /* ---- storage (one row per client, long JSON split across cells) ---- */
   function pbRecord(engId){ return STATE.playbooks.filter(function(p){ return p.engagementId===engId; })[0]; }
-  function pbParse(rec, name){
+  function pbParse(rec, name, maxChunks){
     if(!rec) return null;
+    maxChunks = maxChunks || PB_MAXCHUNKS;
     var s = String(rec[name]||'');
-    for(var i=2;i<=PB_MAXCHUNKS;i++){ var c = rec[name+'_'+i]; if(!c) break; s += String(c); }
+    for(var i=2;i<=maxChunks;i++){ var c = rec[name+'_'+i]; if(!c) break; s += String(c); }
     if(!s) return null;
     try{ var o = JSON.parse(s); return o && typeof o==='object' ? o : null; }catch(e){ return null; }
   }
-  function pbPack(name, obj){
+  function pbPack(name, obj, maxChunks){
+    maxChunks = maxChunks || PB_MAXCHUNKS;
     var s = JSON.stringify(obj);
-    if(s.length > PB_CHUNK*PB_MAXCHUNKS) throw new Error('too large');
+    if(s.length > PB_CHUNK*maxChunks) throw new Error('too large');
     var out = {};
-    for(var i=0;i<PB_MAXCHUNKS;i++) out[i===0 ? name : name+'_'+(i+1)] = s.slice(i*PB_CHUNK, (i+1)*PB_CHUNK);
+    for(var i=0;i<maxChunks;i++) out[i===0 ? name : name+'_'+(i+1)] = s.slice(i*PB_CHUNK, (i+1)*PB_CHUNK);
     return out;
   }
   var pbQueue = Promise.resolve();
   function savePlaybook(engId, section, obj){
     var run = function(){
       var fields;
-      try{ fields = pbPack(section, obj); }catch(e){ toast('This section is too large to save'); return false; }
+      try{ fields = pbPack(section, obj, section==='attachments' ? ATT_MAXCHUNKS : PB_MAXCHUNKS); }catch(e){ toast('This section is too large to save'); return false; }
       fields.updatedAt = Date.now();
       var rec = pbRecord(engId);
       if(rec) return updateDoc('playbooks', rec.id, fields);
@@ -2533,11 +2535,14 @@
   /* ---- Client attachments: agreement / proposal / work order ----
      Stored in the same playbook record as the client (chunked 'attachments'
      fields, so they sync to the Google Sheet like everything else).
-     Sheet storage caps the total at ~240KB of file data per client. */
+     Cap is ~700KB of real file data per client (25 x 40KB JSON chunks;
+     base64 inflates ~4/3). Photos over 300KB are auto-compressed first.
+     The Sheet itself sets this ceiling — truly unlimited files need Drive
+     storage (backend change), not a bigger number here. */
   var ATT_KINDS = ['Agreement','Proposal','Work order','Other'];
   var ATT_ICON = { Agreement:'📄', Proposal:'📑', 'Work order':'🧾', Other:'📎' };
   function attLoad(eng){
-    var o = pbParse(pbRecord(eng.id), 'attachments');
+    var o = pbParse(pbRecord(eng.id), 'attachments', ATT_MAXCHUNKS);
     return (o && Array.isArray(o.files)) ? o.files : [];
   }
   function attSize(n){ n = Number(n)||0; if(n>=1048576) return (n/1048576).toFixed(1)+' MB'; if(n>=1024) return Math.round(n/1024)+' KB'; return n+' B'; }
@@ -2556,22 +2561,60 @@
       return ok;
     });
   }
+  /* Photos from a phone are 2-5MB — shrink them before saving so they fit
+     Sheet storage instead of hitting the size alert. */
+  function compressImage(file, cb){
+    var url = URL.createObjectURL(file);
+    var img = new Image();
+    img.onload = function(){
+      URL.revokeObjectURL(url);
+      try{
+        var maxDim = 1600, w = img.naturalWidth || 0, h = img.naturalHeight || 0;
+        if(!w || !h){ cb(null); return; }
+        var scale = Math.min(1, maxDim / Math.max(w, h));
+        var cw = Math.max(1, Math.round(w*scale)), ch = Math.max(1, Math.round(h*scale));
+        var cv = document.createElement('canvas'); cv.width = cw; cv.height = ch;
+        var ctx = cv.getContext('2d');
+        ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, cw, ch);
+        ctx.drawImage(img, 0, 0, cw, ch);
+        var out = cv.toDataURL('image/jpeg', 0.82);
+        var est = Math.round(((out.split(',')[1] || '').length) * 0.75);
+        cb({ dataUrl: out, size: est, type: 'image/jpeg' });
+      }catch(e){ cb(null); }
+    };
+    img.onerror = function(){ URL.revokeObjectURL(url); cb(null); };
+    img.src = url;
+  }
+  function attFinishAdd(eng, kind, file, dataUrl, size, type, name){
+    var files = attLoad(eng);
+    var next = files.concat([{ id: uid(), kind: kind, name: name || file.name, type: type || file.type || '', size: size, data: dataUrl, addedAt: Date.now() }]);
+    var total;
+    try{ total = JSON.stringify({ files: next }).length; }catch(e){ total = 1e9; }
+    if(total > ATT_MAXCHUNKS*PB_CHUNK - 2000){ toast('That file is bigger than Sheet storage allows (~700KB per client). For bigger files I can add Drive storage — just say the word.'); return; }
+    attSave(eng, next).then(function(ok){ if(ok) toast('Attachment added'); });
+  }
   function attAddFile(eng, kind, file){
     if(!file) return;
     if(!/^(application\/pdf|image\/)/.test(file.type || '')){
       var okExt = /\.(pdf|png|jpe?g|webp)$/i.test(file.name || '');
       if(!okExt){ toast('Please attach a PDF or an image'); return; }
     }
+    var isImg = /^(image\/)/.test(file.type || '') || /\.(png|jpe?g|webp)$/i.test(file.name || '');
+    if(isImg && file.size > 300*1024){
+      compressImage(file, function(done){
+        if(done && done.dataUrl){
+          attFinishAdd(eng, kind, file, done.dataUrl, done.size, done.type, String(file.name || '').replace(/\.[^.]+$/, '') + '.jpg');
+          return;
+        }
+        var reader = new FileReader();
+        reader.onload = function(){ attFinishAdd(eng, kind, file, String(reader.result || ''), file.size); };
+        reader.onerror = function(){ toast('Could not read that file'); };
+        reader.readAsDataURL(file);
+      });
+      return;
+    }
     var reader = new FileReader();
-    reader.onload = function(){
-      var dataUrl = String(reader.result || '');
-      var files = attLoad(eng);
-      var next = files.concat([{ id: uid(), kind: kind, name: file.name, type: file.type || '', size: file.size, data: dataUrl, addedAt: Date.now() }]);
-      var total;
-      try{ total = JSON.stringify({ files: next }).length; }catch(e){ total = 1e9; }
-      if(total > PB_CHUNK*PB_MAXCHUNKS - 2000){ toast('Too large — attachments are capped at ~150KB per client (Sheet storage limit). Compress the file and try again.'); return; }
-      attSave(eng, next).then(function(ok){ if(ok) toast('Attachment added'); });
-    };
+    reader.onload = function(){ attFinishAdd(eng, kind, file, String(reader.result || ''), file.size); };
     reader.onerror = function(){ toast('Could not read that file'); };
     reader.readAsDataURL(file);
   }
@@ -2592,7 +2635,7 @@
     return '<div class="group-title">Attachments</div><div class="att-list">'+rows+'</div>'+
       '<div class="att-add"><select id="attKind" aria-label="Document type">'+kinds+'</select>'+
       '<button class="btn btn-sm btn-primary" data-att-add="'+eng.id+'">＋ Attach file</button>'+
-      '<span class="mhint" style="margin:0">PDF or image · up to ~150KB total per client (Sheet storage limit)</span></div>'+
+      '<span class="mhint" style="margin:0">PDF or image · up to ~700KB total per client (Sheet storage limit) · photos auto-compress</span></div>'+
       '<input type="file" id="attFile" data-att-eng="'+eng.id+'" accept=".pdf,image/*" style="display:none">';
   }
   function pbDefaults(eng){
