@@ -352,6 +352,11 @@
   @keyframes att-indet{ from{ transform:translateX(0); } to{ transform:translateX(150%); } }
   .att-add{ display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-top:10px; }
   .att-add select{ background: var(--surface-2); color: var(--text); border:1px solid var(--border); border-radius:10px; padding:8px 10px; font-size:13px; }
+  /* ---------- Client links (brand kit / any link, per client) ---------- */
+  .link-form{ background: var(--surface-2); border:1px solid var(--glass-border); border-radius:14px; padding:12px; margin-top:10px; display:grid; gap:10px; }
+  .link-form .field{ margin-bottom:0; }
+  .link-form input{ width:100%; background: var(--surface); color: var(--text); border:1px solid var(--border); border-radius:10px; padding:9px 10px; font-size:13px; }
+  .link-url{ word-break:break-all; }
   .pb-head{ display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:14px; }
   .modal > .pb-head{ z-index:5; }
   .pb-actions{ display:flex; gap:8px; flex-wrap:wrap; align-items:center; position:relative; }
@@ -2665,6 +2670,48 @@
       '<span class="mhint" style="margin:0">PDF or image · up to ~700KB total per client (Sheet storage limit) · photos auto-compress</span></div>'+
       '<input type="file" id="attFile" data-att-eng="'+eng.id+'" accept=".pdf,image/*" style="display:none">';
   }
+  /* ---- Client links: brand kit / any link, per client ----
+     Stored in the same playbook record as the client (small 'links'
+     section, so they sync to the Google Sheet like attachments). */
+  var LINK_FORM = null; /* { engId, id } while the add/edit form is open, null otherwise */
+  function linkLoad(eng){
+    var o = pbParse(pbRecord(eng.id), 'links');
+    return (o && Array.isArray(o.links)) ? o.links : [];
+  }
+  function linkNormUrl(u){
+    u = String(u || '').trim();
+    if(!u) return '';
+    if(!/^[a-z][a-z0-9+.-]*:\/\//i.test(u)) u = 'https://' + u;
+    return u;
+  }
+  function linkSave(eng, links){
+    return savePlaybook(eng.id, 'links', { links: links }).then(function(ok){
+      if(ok){ LINK_FORM = null; openClientHub(eng); }
+      return ok;
+    });
+  }
+  function linkHtml(eng){
+    var links = linkLoad(eng);
+    var rows = links.length ? links.map(function(l){
+      return '<div class="att-row"><span class="att-ico">🔗</span>'+
+        '<span class="att-txt"><b>'+escapeHtml(l.label || l.url)+'</b><small class="link-url">'+escapeHtml(l.url)+'</small></span>'+
+        '<span class="att-actions"><a class="btn btn-sm" href="'+escapeHtml(l.url)+'" target="_blank" rel="noopener">Open</a>'+
+        '<button class="btn btn-sm" data-link-edit="'+l.id+'" data-link-eng="'+eng.id+'">Edit</button>'+
+        '<button class="btn btn-sm btn-danger" data-link-del="'+l.id+'" data-link-eng="'+eng.id+'">Remove</button></span></div>';
+    }).join('') : '<div class="table-empty">No links added yet — add the brand kit, website, Facebook page or any other link for this client.</div>';
+    var form = '';
+    if(LINK_FORM && LINK_FORM.engId === eng.id){
+      var cur = LINK_FORM.id ? links.filter(function(l){ return l.id === LINK_FORM.id; })[0] : null;
+      form = '<div class="link-form"><div class="field"><label>Label</label><input id="linkLabel" placeholder="e.g. Brand Kit" value="'+escapeHtml(cur ? cur.label : '')+'"></div>'+
+        '<div class="field"><label>Link (URL)</label><input id="linkUrl" placeholder="https://…" value="'+escapeHtml(cur ? cur.url : '')+'"></div>'+
+        '<div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn btn-sm btn-ghost" data-link-cancel="'+eng.id+'">Cancel</button>'+
+        '<button class="btn btn-sm btn-primary" data-link-save="'+eng.id+'">Save link</button></div></div>';
+    }
+    return '<div class="group-title">Links</div><div class="att-list">'+rows+'</div>'+form+
+      (LINK_FORM && LINK_FORM.engId === eng.id ? '' :
+      '<div class="att-add"><button class="btn btn-sm btn-primary" data-link-add="'+eng.id+'">＋ Add link</button>'+
+      '<span class="mhint" style="margin:0">Brand kit, website, Facebook page — any link for this client</span></div>');
+  }
   function pbDefaults(eng){
     var s = PB_SEED[slugify(eng.clientName)];
     if(s) return JSON.parse(JSON.stringify(s));
@@ -2804,7 +2851,7 @@
         tile('knowledge', nk ? nk+' section'+(nk===1?'':'s')+' · import / export JSON' : 'Not set up yet — download the template')+'</div>';
     }
     openModal('<h3>'+escapeHtml(eng.clientName)+'</h3><p class="mhint"><span class="dept-tag" style="color:'+d.hex+'">'+d.label+'</span> '+
-      '<span class="status-pill" style="color:'+sm.color+';background:'+sm.color+'22;margin-left:6px">'+sm.label+'</span></p>'+infoHtml+notes+attHtml(eng)+tiles+
+      '<span class="status-pill" style="color:'+sm.color+';background:'+sm.color+'22;margin-left:6px">'+sm.label+'</span></p>'+infoHtml+notes+attHtml(eng)+linkHtml(eng)+tiles+
       '<div class="modal-actions"><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" data-hub-edit="'+eng.id+'">Edit client details</button>'+
       (eng.status==='active' ? '<button class="btn" data-hub-todo="'+eng.id+'">To-do board</button>' : '')+'</div><button class="btn btn-primary" id="hubClose">Close</button></div>');
     document.getElementById('hubClose').onclick = closeModal;
@@ -3743,6 +3790,31 @@
     }
     var attDel = t.closest('[data-att-del]');
     if(attDel){ var de = engById(attDel.getAttribute('data-att-eng')); if(de) attRemove(de, attDel.getAttribute('data-att-del')); return; }
+    /* ---- client links ---- */
+    var linkAdd = t.closest('[data-link-add]');
+    if(linkAdd){ var la = engById(linkAdd.getAttribute('data-link-add')); if(la){ LINK_FORM = { engId: la.id, id: null }; openClientHub(la); var li = document.getElementById('linkLabel'); if(li) li.focus(); } return; }
+    var linkEdit = t.closest('[data-link-edit]');
+    if(linkEdit){ var le = engById(linkEdit.getAttribute('data-link-eng')); if(le){ LINK_FORM = { engId: le.id, id: linkEdit.getAttribute('data-link-edit') }; openClientHub(le); } return; }
+    var linkDel = t.closest('[data-link-del]');
+    if(linkDel){ var ld = engById(linkDel.getAttribute('data-link-eng')); if(ld && confirm('Remove this link?')) linkSave(ld, linkLoad(ld).filter(function(l){ return l.id !== linkDel.getAttribute('data-link-del'); })).then(function(ok){ if(ok) toast('Link removed'); }); return; }
+    var linkCancel = t.closest('[data-link-cancel]');
+    if(linkCancel){ var lc = engById(linkCancel.getAttribute('data-link-cancel')); LINK_FORM = null; if(lc) openClientHub(lc); return; }
+    var linkSaveBtn = t.closest('[data-link-save]');
+    if(linkSaveBtn){
+      var ls = engById(linkSaveBtn.getAttribute('data-link-save')); if(!ls) return;
+      var lLabel = document.getElementById('linkLabel'), lUrl = document.getElementById('linkUrl');
+      var url = linkNormUrl(lUrl ? lUrl.value : '');
+      if(!url){ toast('Add a link first'); if(lUrl) lUrl.focus(); return; }
+      var label = lLabel ? lLabel.value.trim() : '';
+      var links = linkLoad(ls);
+      if(LINK_FORM && LINK_FORM.id){
+        links = links.map(function(l){ return l.id === LINK_FORM.id ? { id: l.id, label: label || url, url: url, addedAt: l.addedAt || Date.now() } : l; });
+      } else {
+        links = links.concat([{ id: uid(), label: label || url, url: url, addedAt: Date.now() }]);
+      }
+      linkSave(ls, links).then(function(ok){ if(ok) toast('Link saved'); });
+      return;
+    }
     /* ---- late notes ---- */
     var lateMemberBtn = t.closest('[data-late-member]');
     if(lateMemberBtn){ var lm = STATE.lateMembers.filter(function(x){ return x.id===lateMemberBtn.getAttribute('data-late-member'); })[0]; if(lm) openLatePinModal(lm); return; }
