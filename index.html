@@ -1757,8 +1757,30 @@
     var da = normDate(a.dueDate)||'9999', db = normDate(b.dueDate)||'9999'; if(da!==db) return da<db ? -1 : 1;
     return (Number(a.createdAt)||0) - (Number(b.createdAt)||0);
   }
+  /* Client-board order: most open tasks first; ties go to more overdue, then more due today,
+     then the earliest due date, then the original client order. Recomputed on every render. */
+  function todoClientOrder(act, open){
+    var today = todayStr(), stats = {};
+    act.forEach(function(e, i){ stats[e.id] = { open:0, overdue:0, dueToday:0, earliest:'9999', idx:i }; });
+    open.forEach(function(t){
+      var s = stats[t.engagementId]; if(!s) return;
+      s.open++;
+      var d = normDate(t.dueDate);
+      if(d && d < today) s.overdue++;
+      if(d === today) s.dueToday++;
+      if(d && d < s.earliest) s.earliest = d;
+    });
+    return act.slice().sort(function(a, b){
+      var sa = stats[a.id], sb = stats[b.id];
+      if(sb.open !== sa.open) return sb.open - sa.open;
+      if(sb.overdue !== sa.overdue) return sb.overdue - sa.overdue;
+      if(sb.dueToday !== sa.dueToday) return sb.dueToday - sa.dueToday;
+      if(sa.earliest !== sb.earliest) return sa.earliest < sb.earliest ? -1 : 1;
+      return sa.idx - sb.idx;
+    });
+  }
   function selectedTodoClient(){
-    var act = activeEngagements();
+    var act = todoClientOrder(activeEngagements(), activeTodos().filter(openTodo));
     return act.filter(function(e){ return e.id===STATE.todoClient; })[0] || act[0] || null;
   }
   function engName(id){
@@ -1903,10 +1925,11 @@
     /* ---- Client boards ---- */
     var sel = selectedTodoClient(); STATE.todoClient = sel.id;
     var nameCount = {}; act.forEach(function(e){ nameCount[e.clientName] = (nameCount[e.clientName]||0) + 1; });
-    clientsEl.innerHTML = act.map(function(e){
-      var d = deptOf(e.department), n = open.filter(function(t){ return t.engagementId===e.id; }).length;
+    clientsEl.innerHTML = todoClientOrder(act, open).map(function(e){
+      var d = deptOf(e.department), mineOpen = open.filter(function(t){ return t.engagementId===e.id; });
+      var n = mineOpen.length, od = mineOpen.filter(todoOverdue).length;
       var lbl = escapeHtml(e.clientName) + (nameCount[e.clientName]>1 ? ' · ' + d.label.split(' ')[0] : '');
-      return '<button class="chip'+(e.id===sel.id?' active':'')+'" data-todo-client="'+e.id+'" title="'+escapeHtml(d.label)+'">'+
+      return '<button class="chip'+(e.id===sel.id?' active':'')+'" data-todo-client="'+e.id+'" title="'+escapeHtml(d.label+' · '+n+' open'+(od ? ' · '+od+' overdue' : ''))+'">'+
         '<span class="dot" style="display:inline-block;margin-right:7px;background:'+d.color+';color:'+d.color+'"></span>'+lbl+' <span class="col-count" style="margin-left:4px">'+n+'</span></button>';
     }).join('');
 
